@@ -311,9 +311,9 @@ final class MeetingAssistant: ObservableObject {
         natural bridge from what is being discussed now: from small talk to the main subject, or from the current \
         point to the next one in the plan. If the notes hold no plan, the most useful way to move the conversation \
         forward.
-        Then a line DETAILS, and for each option its number on a line of its own followed by 2-3 short "- " \
-        points that make it concrete: the reasoning or facts to mention in order, or a sentence Me can say as it \
-        stands. Keep each point short.
+        Then a line DETAILS, and for each option its number on a line of its own followed by 2-3 "- " points \
+        that make it concrete: the reasoning or facts to mention in order, as full sentences Me can say as they \
+        stand.
         Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
         experience), leave that part open as [...].
 
