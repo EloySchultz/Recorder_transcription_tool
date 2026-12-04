@@ -21,7 +21,8 @@ final class MeetingAssistant: ObservableObject {
         var timing = ""
         /// The points behind each option, fetched once the headlines are in (one request per option).
         var details: [Int: String] = [:]
-        var detailsPending = false
+        /// Options whose points are being written.
+        var detailsPending: Set<Int> = []
 
         struct Option: Identifiable {
             let id: Int
@@ -92,8 +93,11 @@ final class MeetingAssistant: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     /// Per request: the suggestion it writes to, and when its first words appeared.
     private var shown: [UUID: (suggestion: UUID, at: TimeInterval)] = [:]
-    /// Per suggestion: the requests writing the points behind its options.
+    /// Per suggestion: what Claude saw and answered, to ask for the points behind an option later.
+    private var detailContext: [UUID: (conversation: String, headlines: String)] = [:]
     private var detailTasks: [UUID: Task<Void, Never>] = [:]
+    /// Options opened while their headlines were still coming in.
+    private var wantedPoints: [UUID: Set<Int>] = [:]
     private(set) var meDetector: TurnDetector!
     private(set) var othersDetector: TurnDetector!
     /// "Room" when other people may speak into the microphone too (no call audio, or Group), else "Me".
@@ -240,8 +244,10 @@ final class MeetingAssistant: ObservableObject {
                 } else {
                     show(text, request: id, for: line)
                     if let suggestion = shown[id]?.suggestion {
-                        fetchDetails(for: suggestion, headlines: text, conversation: conversation, claude: claude,
-                                     started: speechEndedAt)
+                        detailContext[suggestion] = (conversation, text)
+                        for option in wantedPoints.removeValue(forKey: suggestion) ?? [] {
+                            loadPoints(option: option, of: suggestion)
+                        }
                     }
                 }
                 let done = ProcessInfo.processInfo.systemUptime
@@ -267,44 +273,41 @@ final class MeetingAssistant: ObservableObject {
         waiting = (id, task)
     }
 
-    /// The points behind each headline, one small request per option at the same time: much faster than
-    /// one reply writing all of them in a row, so they are ready by the time Me has read the headlines.
-    private func fetchDetails(for suggestion: UUID, headlines: String, conversation: String, claude: ClaudeClient,
-                              started: TimeInterval) {
-        guard let index = suggestions.firstIndex(where: { $0.id == suggestion }) else { return }
-        let options = suggestions[index].options
-        guard !options.isEmpty else { return }
-        suggestions[index].detailsPending = true
-        let system = system
-        detailTasks[suggestion] = Task {
-            await withTaskGroup(of: Void.self) { group in
-                for option in options {
-                    let user = """
-                        \(conversation)
-                        You gave Me these options for this moment:
-                        \(headlines)
+    /// The points behind one option, asked for when Me opens it; each option is asked once.
+    func loadPoints(option: Int, of suggestion: UUID) {
+        guard let context = detailContext[suggestion] else {
+            wantedPoints[suggestion, default: []].insert(option)
+            return
+        }
+        guard let claude, let index = suggestions.firstIndex(where: { $0.id == suggestion }),
+              suggestions[index].details[option] == nil, !suggestions[index].detailsPending.contains(option) else { return }
+        suggestions[index].detailsPending.insert(option)
+        let user = """
+            \(context.conversation)
+            You gave Me these options for this moment:
+            \(context.headlines)
 
-                        Now write the points behind option \(option.id) only: 2-3 lines starting with "- ", each a \
-                        full sentence Me can say as it stands, giving the reasoning or facts to mention in order \
-                        (reasoning before conclusions). If a conversation technique from the notes fits, name it \
-                        briefly in one of the points. Reply with only these lines.
-                        """
-                    group.addTask {
-                        do {
-                            _ = try await claude.stream(system: system, user: user) { text in
-                                Task { @MainActor in self.setDetails(text, option: option.id, of: suggestion) }
-                            }
-                        } catch {
-                            if !(error is CancellationError) { Log.info("CMS points for option \(option.id) failed: \(error)") }
-                        }
-                    }
+            Now write the points behind option \(option) only: 2-3 lines starting with "- ", each a full sentence \
+            Me can say as it stands, giving the reasoning or facts to mention in order (reasoning before \
+            conclusions). If a conversation technique from the notes fits, name it briefly in one of the points. \
+            Reply with only these lines.
+            """
+        let system = system
+        let started = ProcessInfo.processInfo.systemUptime
+        let key = UUID()
+        detailTasks[key] = Task {
+            do {
+                _ = try await claude.stream(system: system, user: user) { text in
+                    Task { @MainActor in self.setDetails(text, option: option, of: suggestion) }
                 }
+                Log.info("CMS points for option \(option): \(Self.seconds(ProcessInfo.processInfo.systemUptime - started))")
+            } catch {
+                if !(error is CancellationError) { Log.info("CMS points for option \(option) failed: \(error)") }
             }
             if let index = suggestions.firstIndex(where: { $0.id == suggestion }) {
-                suggestions[index].detailsPending = false
+                suggestions[index].detailsPending.remove(option)
             }
-            detailTasks[suggestion] = nil
-            Log.info("CMS points done \(Self.seconds(ProcessInfo.processInfo.systemUptime - started))")
+            detailTasks[key] = nil
         }
     }
 

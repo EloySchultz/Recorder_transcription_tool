@@ -95,7 +95,12 @@ struct AssistantView: View {
                 ForEach(Array(assistant.suggestions.enumerated()), id: \.element.id) { index, suggestion in
                     SuggestionView(suggestion: suggestion,
                                    open: open?.suggestion == suggestion.id ? open?.option : nil) { option in
-                        open = open?.suggestion == suggestion.id && open?.option == option ? nil : (suggestion.id, option)
+                        if open?.suggestion == suggestion.id && open?.option == option {
+                            open = nil
+                        } else {
+                            open = (suggestion.id, option)
+                            assistant.loadPoints(option: option, of: suggestion.id)
+                        }
                     }
                     .opacity(index == 0 ? 1 : 0.75)
                     if index < assistant.suggestions.count - 1 { Divider() }
@@ -152,14 +157,13 @@ struct SuggestionView: View {
                         Image(systemName: open == option.id ? "chevron.down" : "chevron.right")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                            .opacity(option.points.isEmpty && !suggestion.detailsPending ? 0 : 1)
                         (Text("\(option.id). ").bold() + Text(Self.markdown(option.headline)))
                             .font(.title3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { toggle(option.id) }
-                    if open == option.id && option.points.isEmpty && suggestion.detailsPending {
+                    if open == option.id && option.points.isEmpty {
                         ProgressView().controlSize(.small).padding(.leading, 20)
                     } else if open == option.id && !option.points.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
