@@ -152,6 +152,21 @@ final class TurnDetector: @unchecked Sendable {
         }
     }
 
+    /// Ends the turn in progress right away (someone asked for help mid-sentence) and returns once every
+    /// turn so far has been handed to `onTurn`. The cut turn counts as not paused.
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if self.inTurn {
+                    let framesPerSecond = Double(WhisperKit.sampleRate) / Double(Self.frameLength)
+                    self.finish(paused: false, speechEndedAt: ProcessInfo.processInfo.systemUptime,
+                                framesPerSecond: framesPerSecond)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
     private func finish(paused: Bool, speechEndedAt: TimeInterval, framesPerSecond: Double) {
         // Keep 0.2 s of the trailing quiet; Whisper cuts off the last word without it.
         let keep = max(0, quietFrames - Int(0.2 * framesPerSecond)) * Self.frameLength

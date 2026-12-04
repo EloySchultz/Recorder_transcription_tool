@@ -86,6 +86,10 @@ final class MeetingAssistant: ObservableObject {
     private(set) var othersDetector: TurnDetector!
     /// "Room" when other people may speak into the microphone too (no call audio, or Group), else "Me".
     private let micSpeaker: String
+    /// Turns handed over by the detectors and not yet transcribed.
+    private let inFlight = Counter()
+    /// "Help me now" is waiting for the last words to be transcribed.
+    @Published private var catchingUp = 0
 
     init(title: String, language: TranscriptLanguage, folder: URL, notesFolder: URL?, micIsRoom: Bool) {
         self.title = title
@@ -93,11 +97,19 @@ final class MeetingAssistant: ObservableObject {
         self.folder = folder
         micSpeaker = micIsRoom ? "Room" : "Me"
         claude = APIKeyStore.load().map { ClaudeClient(apiKey: $0) }
-        meDetector = TurnDetector(label: "Me") { [weak self, micSpeaker] turn in
-            Task { await self?.heard(turn, speaker: micSpeaker) }
+        meDetector = TurnDetector(label: "Me") { [weak self, inFlight, micSpeaker] turn in
+            inFlight.add(1)
+            Task {
+                await self?.heard(turn, speaker: micSpeaker)
+                inFlight.add(-1)
+            }
         }
-        othersDetector = TurnDetector(label: "Others") { [weak self] turn in
-            Task { await self?.heard(turn, speaker: "Others") }
+        othersDetector = TurnDetector(label: "Others") { [weak self, inFlight] turn in
+            inFlight.add(1)
+            Task {
+                await self?.heard(turn, speaker: "Others")
+                inFlight.add(-1)
+            }
         }
         Task { await start(notesFolder: notesFolder) }
     }
@@ -139,7 +151,7 @@ final class MeetingAssistant: ObservableObject {
         isReady = true
     }
 
-    var isAnswering: Bool { answering > 0 }
+    var isAnswering: Bool { answering > 0 || catchingUp > 0 }
 
     func stop() {
         running.values.forEach { $0.cancel() }
@@ -147,8 +159,21 @@ final class MeetingAssistant: ObservableObject {
     }
 
     /// "Help me now": suggest what to say or ask next, whatever was said last.
+    /// First transcribes what was said up to now (also a sentence still going on), so the answer includes it.
     func helpNow() {
-        requestAnswer(for: nil, speechEndedAt: ProcessInfo.processInfo.systemUptime)
+        let pressedAt = ProcessInfo.processInfo.systemUptime
+        catchingUp += 1
+        Task {
+            await meDetector.flush()
+            await othersDetector.flush()
+            // Every turn cut so far is counted now; wait (at most a few seconds) until they are in the transcript.
+            while inFlight.value > 0 && ProcessInfo.processInfo.systemUptime - pressedAt < 8 {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            catchingUp -= 1
+            Log.info("CMS help now: transcript caught up in \(Self.seconds(ProcessInfo.processInfo.systemUptime - pressedAt))")
+            requestAnswer(for: nil, speechEndedAt: pressedAt)
+        }
     }
 
     private func heard(_ turn: SpeechTurn, speaker: String) async {
@@ -303,7 +328,7 @@ final class MeetingAssistant: ObservableObject {
         are not things to say out loud.
 
         Always reply with exactly 6 numbered options in the language of the meeting, readable at a glance while \
-        talking. First the 6 headlines, each at most about 8 words: the gist of what Me says, not a full sentence.
+        talking. First the 6 headlines, each one short sentence (at most about 12 words) Me can say as it stands.
         1-5. Things Me could say now in response to the last thing said, not to earlier topics the conversation \
         has moved on from: a question to ask, or a reaction, point or remark to mention. If Me was just asked \
         something, all of 1-5 are different answers to that question (reasoning first, facts from the notes \
@@ -380,4 +405,13 @@ final class MeetingAssistant: ObservableObject {
     nonisolated static func seconds(_ value: TimeInterval) -> String {
         String(format: "%.1fs", value)
     }
+}
+
+/// A count shared between the audio queues and the main actor.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+    func add(_ amount: Int) { lock.withLock { count += amount } }
 }
