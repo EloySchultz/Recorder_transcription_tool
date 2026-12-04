@@ -105,8 +105,8 @@ final class TurnDetector: @unchecked Sendable {
 
     private func process(_ frame: [Float]) {
         let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(frame.count)).squareRoot()
-        // About -48 dBFS at least, and clearly above the background noise.
-        let loud = rms > max(0.004, noiseFloor * 4)
+        // About -56 dBFS at least (a soft voice across the room), and clearly above the background noise.
+        let loud = rms > max(0.0015, noiseFloor * 4)
         // The floor drops to real quiet quickly but rises only over ~10 s, so the short dips between
         // words in continuous speech don't push it up until the speech itself counts as noise.
         noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor + (rms - noiseFloor) * 0.003

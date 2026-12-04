@@ -33,16 +33,24 @@ actor LiveTranscriber {
     }
 
     private func run(_ audio: [Float], language: TranscriptLanguage) async -> String {
+        let audio = Self.normalized(audio)
         do {
             try await prepare()
             guard let whisper else { return "" }
-            let options = DecodingOptions(task: .transcribe,
-                                          language: language == .auto ? nil : language.rawValue,
-                                          detectLanguage: language == .auto,
-                                          skipSpecialTokens: true)
-            let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)
+            var results = try await whisper.transcribe(audioArray: audio, decodeOptions: options(language))
+            // Meetings are in Dutch or English. On short or soft turns Whisper sometimes guesses another
+            // language and then hears nonsense in it (Portuguese, Arabic…); those are Dutch that it misheard.
+            if language == .auto, let detected = results.first?.language, !["nl", "en"].contains(detected) {
+                Log.info("CMS heard \(detected), transcribing again as Dutch")
+                results = try await whisper.transcribe(audioArray: audio, decodeOptions: options(.nl))
+            }
             let duration = Float(audio.count) / Float(WhisperKit.sampleRate)
-            return results.flatMap(\.segments)
+            let segments = results.flatMap(\.segments)
+            for segment in segments where !Transcriber.isSpeech(segment, audioDuration: duration) {
+                Log.info(String(format: "CMS rejected \"%@\" (no speech %.2f, logprob %.2f, compression %.1f)",
+                                segment.text, segment.noSpeechProb, segment.avgLogprob, segment.compressionRatio))
+            }
+            return segments
                 .filter { Transcriber.isSpeech($0, audioDuration: duration) }
                 .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .joined(separator: " ")
@@ -50,5 +58,21 @@ actor LiveTranscriber {
             Log.info("Live transcription failed: \(error)")
             return ""
         }
+    }
+
+    /// Whisper takes very soft speech (someone across the room) for silence or mishears it, so raise each turn
+    /// to a normal level: peak at 0.5, at most 30 times louder so pure noise isn't blown up.
+    private static func normalized(_ audio: [Float]) -> [Float] {
+        let peak = audio.reduce(0) { max($0, abs($1)) }
+        guard peak > 0 else { return audio }
+        let gain = min(30, 0.5 / peak)
+        return gain > 1 ? audio.map { $0 * gain } : audio
+    }
+
+    private func options(_ language: TranscriptLanguage) -> DecodingOptions {
+        DecodingOptions(task: .transcribe,
+                        language: language == .auto ? nil : language.rawValue,
+                        detectLanguage: language == .auto,
+                        skipSpecialTokens: true)
     }
 }
