@@ -28,6 +28,10 @@ final class MeetingAssistant: ObservableObject {
     @Published private(set) var status = "Loading live speech model…"
     /// Timing of the last request, also when it had nothing to add.
     @Published private(set) var timing = ""
+    /// Suggest on its own after others speak; off means only on request (space, Help me now, ⌃⌥⌘H).
+    @Published var automatic = UserDefaults.standard.bool(forKey: "cmsAutomatic") {
+        didSet { UserDefaults.standard.set(automatic, forKey: "cmsAutomatic") }
+    }
     /// The live speech model has loaded (or failed to).
     @Published private(set) var isReady = false
 
@@ -116,7 +120,7 @@ final class MeetingAssistant: ObservableObject {
         lines.append(line)
         Log.info("CMS heard \(speaker) (\(Self.seconds(turn.duration)) of audio, \(text.count) characters) \(Self.seconds(heardAt - turn.speechEndedAt)) after speech ended")
         // React when someone other than (only) Me has finished speaking; a cut-off long turn isn't finished yet.
-        if speaker != "Me" && turn.speakerPaused {
+        if automatic && speaker != "Me" && turn.speakerPaused {
             requestAnswer(for: line, speechEndedAt: turn.speechEndedAt, heardAt: heardAt)
         }
     }
@@ -138,7 +142,13 @@ final class MeetingAssistant: ObservableObject {
                     Task { @MainActor in self?.show(text, request: id, for: line) }
                 }
                 guard !Task.isCancelled else { return }
-                show(text, request: id, for: line)
+                if Self.isNone(text) {
+                    // Claude sometimes explains first ("Eloy said this himself. NONE"): take it back.
+                    if let suggestion = shown[id]?.suggestion { suggestions.removeAll { $0.id == suggestion } }
+                    shown[id] = nil
+                } else {
+                    show(text, request: id, for: line)
+                }
                 let done = ProcessInfo.processInfo.systemUptime
                 var parts: [String] = []
                 if let heardAt { parts.append("heard \(Self.seconds(heardAt - speechEndedAt))") }
@@ -169,6 +179,11 @@ final class MeetingAssistant: ObservableObject {
         if waiting?.id == request { waiting = nil }
     }
 
+    /// The reply says nothing needs a response.
+    private static func isNone(_ text: String) -> Bool {
+        text.range(of: #"\bNONE\b"#, options: .regularExpression) != nil
+    }
+
     /// Shows the answer streamed so far: the first words add a suggestion on top, later ones update it.
     private func show(_ text: String, request: UUID, for line: Line?) {
         guard running[request] != nil else { return }
@@ -194,11 +209,15 @@ final class MeetingAssistant: ObservableObject {
             transcript = entry + transcript
         }
         let task = trigger == nil
-            ? "Me pressed \"help me now\". Always suggest what Me could say or ask next; never reply NONE."
+            ? """
+                Me asked for help now. If someone recently asked Me something or expects a reaction, help Me \
+                respond to that; otherwise suggest what Me could say or ask next. Always give a suggestion.
+                """
             : """
                 Someone just finished speaking (the last line). If it is a question or request aimed at Me, or \
                 something Me should respond to, suggest what Me could say. If nothing needs a response from Me \
-                right now (for example because Me said it), reply with exactly: NONE
+                right now (for example because Me said it), reply with only the word NONE and nothing else, \
+                no explanation.
                 """
         return "Meeting: \(title)\n\nTranscript so far (live and rough, newest last):\n\(transcript)\n\(task)"
     }

@@ -87,6 +87,8 @@ enum Main {
         let notesFolder = notes.flatMap { $0.hasDirectoryPath ? $0 : nil }
         let assistant = MeetingAssistant(title: "Live test", language: language, folder: folder, notesFolder: notesFolder,
                                          micIsRoom: false)
+        // The test is about automatic answers.
+        assistant.automatic = true
         let start = ProcessInfo.processInfo.systemUptime
         func stamp() -> String { String(format: "[%5.1fs]", ProcessInfo.processInfo.systemUptime - start) }
         var printedLines = 0

@@ -41,13 +41,17 @@ struct AssistantView: View {
                 Text(assistant.isAnswering ? "Thinking…" : "Suggestions")
                     .font(.headline)
                 Spacer()
+                Toggle("Automatic", isOn: $assistant.automatic)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .help("Also suggest on its own when someone else finishes speaking")
                 Button("Help me now") { assistant.helpNow() }
-                    .help("Suggest what to say or ask next (\(HotKey.helpDescription) from any app)")
+                    .help("Suggest what to say or ask next (space in this window, \(HotKey.helpDescription) from any app)")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if assistant.suggestions.isEmpty {
-                        Text("Suggestions appear here when you're asked something.")
+                        Text("Press space in this window (or \(HotKey.helpDescription) anywhere) for a suggestion.")
                             .foregroundStyle(.secondary)
                     }
                     // Newest on top; older ones stay, a little dimmer.
@@ -93,6 +97,13 @@ struct AssistantView: View {
         }
         .padding(12)
         .frame(minWidth: 300, minHeight: 300)
+        // Space asks for a suggestion while this window has focus (click it once).
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.space) {
+            assistant.helpNow()
+            return .handled
+        }
     }
 
 }

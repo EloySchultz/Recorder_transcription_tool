@@ -30,8 +30,8 @@ Stopping a recording queues it for transcription, so you can start the next reco
 Turn on **Live assist** in the start dialog to get help while the meeting is going. Pick a **Notes folder** (any folder or Obsidian vault with `.md`/`.txt` files) whose notes Claude may use.
 
 - Each turn is transcribed as soon as the speaker pauses (~0.7 s of quiet), with a second copy of the speech model, and shown in a floating **Live assist** window. Lines are labelled **Me** (microphone) and **Others** (the call).
-- When **Others** finish speaking, Claude gets the meeting so far plus your notes and suggests what you could say (at most 3 bullets). If nothing needs an answer, the window keeps the previous suggestion.
-- **Help me now** (or **⌃⌥⌘H** from any app) asks for a suggestion right away.
+- Press **space** in the Live assist window (click it once first), **Help me now**, or **⌃⌥⌘H** from any app for a suggestion. Claude lists the points to mention, using the meeting so far and your notes. Suggestions stack up, newest on top.
+- With **Automatic** on, Claude also suggests on its own when someone else finishes speaking (the call, or anyone in the room when there's no call audio), and stays quiet when nothing needs an answer.
 - The window shows how long it took after the speaker stopped: when the line was heard, when the first words of the suggestion appeared, and when it was done.
 - The live transcript is saved as `live.md` in the meeting folder. The normal transcript is still made afterwards.
 - While live assist runs, the transcription queue is paused, and it resumes when you stop recording.
