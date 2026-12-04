@@ -67,6 +67,9 @@ final class MeetingAssistant: ObservableObject {
     }
 
     @Published private(set) var lines: [Line] = []
+    /// The DAT, once Me started it.
+    @Published private(set) var agenda: MeetingAgenda?
+    @Published private(set) var draftingAgenda = false
     /// Every suggestion of the meeting, newest first; old ones stay so nothing scrolls away.
     @Published private(set) var suggestions: [Suggestion] = []
     /// Requests to Claude still running.
@@ -96,6 +99,12 @@ final class MeetingAssistant: ObservableObject {
     /// Per suggestion: what Claude saw and answered, to ask for the points behind an option later.
     private var detailContext: [UUID: (conversation: String, headlines: String)] = [:]
     private var detailTasks: [UUID: Task<Void, Never>] = [:]
+    /// When Me last asked for (or got) help; the agenda check waits until Me has been idle a while.
+    private var lastHelp = ProcessInfo.processInfo.systemUptime
+    private var lastCheck = 0.0
+    private var linesAtCheck = 0
+    private var agendaCheck: Task<Void, Never>?
+    private var agendaLoop: Task<Void, Never>?
     /// Options opened while their headlines were still coming in.
     private var wantedPoints: [UUID: Set<Int>] = [:]
     private(set) var meDetector: TurnDetector!
@@ -172,6 +181,8 @@ final class MeetingAssistant: ObservableObject {
     func stop() {
         running.values.forEach { $0.cancel() }
         detailTasks.values.forEach { $0.cancel() }
+        agendaCheck?.cancel()
+        agendaLoop?.cancel()
         writeTranscript()
     }
 
@@ -211,6 +222,9 @@ final class MeetingAssistant: ObservableObject {
 
     private func requestAnswer(for line: Line?, speechEndedAt: TimeInterval, heardAt: TimeInterval? = nil) {
         guard let claude else { return }
+        // Me's request goes first: a background agenda check gives way.
+        lastHelp = ProcessInfo.processInfo.systemUptime
+        agendaCheck?.cancel()
         // A request that hasn't shown anything yet is outdated by the new turn; one that has keeps going.
         if let waiting {
             waiting.task.cancel()
@@ -316,9 +330,95 @@ final class MeetingAssistant: ObservableObject {
         suggestions[index].details[option] = text
     }
 
+    // MARK: Agenda
+
+    /// Drafts the DAT from the notes and the opening; the header then follows the agenda.
+    func startAgenda() {
+        guard let claude, !draftingAgenda else { return }
+        draftingAgenda = true
+        agendaCheck?.cancel()
+        let user = "\(conversationSoFar())\n\(MeetingAgenda.draftTask)"
+        let system = system
+        Task {
+            defer { draftingAgenda = false }
+            do {
+                let text = try await claude.stream(system: system, user: user) { _ in }
+                guard let json = MeetingAgenda.json(text),
+                      let agenda = MeetingAgenda(draft: json, now: ProcessInfo.processInfo.systemUptime) else {
+                    Log.info("CMS DAT draft unreadable: \(text.prefix(300))")
+                    status = "Couldn't draft the agenda, try again"
+                    return
+                }
+                self.agenda = agenda
+                lastCheck = ProcessInfo.processInfo.systemUptime
+                linesAtCheck = lines.count
+                Log.info("CMS DAT: \(agenda.items.count) points, \(Int(agenda.totalMinutes)) min")
+                startAgendaLoop()
+            } catch {
+                status = error.localizedDescription
+                Log.info("CMS DAT draft failed: \(error)")
+            }
+        }
+    }
+
+    /// Me moves to another agenda point (← →).
+    func moveAgenda(by step: Int) {
+        guard var agenda else { return }
+        agenda.move(to: agenda.current + step, now: ProcessInfo.processInfo.systemUptime)
+        self.agenda = agenda
+    }
+
+    func dismissBanner() {
+        agenda?.banner = nil
+    }
+
+    private func startAgendaLoop() {
+        agendaLoop?.cancel()
+        agendaLoop = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                checkAgendaIfIdle()
+            }
+        }
+    }
+
+    /// In the background, once Me has had no help for 10 s and there is new talk: which point is the meeting
+    /// on, and does it need a nudge to move on? Me's own requests cancel it.
+    private func checkAgendaIfIdle() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let claude, let agenda, agendaCheck == nil, answering == 0, catchingUp == 0, !draftingAgenda,
+              now - lastHelp >= 10, now - lastCheck >= 30, lines.count > linesAtCheck else { return }
+        lastCheck = now
+        linesAtCheck = lines.count
+        let user = "\(conversationSoFar())\n\(agenda.summary(now: now))\n\n\(MeetingAgenda.checkTask)"
+        let system = system
+        agendaCheck = Task {
+            defer { agendaCheck = nil }
+            do {
+                let text = try await claude.stream(system: system, user: user) { _ in }
+                guard !Task.isCancelled, let json = MeetingAgenda.json(text), var agenda = self.agenda else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                agenda.items += (json["add"] as? [[String: Any]] ?? []).compactMap(MeetingAgenda.item)
+                    .filter { new in !agenda.items.contains { $0.title.lowercased() == new.title.lowercased() } }
+                // Claude only moves the agenda forward; going back is Me's call (←).
+                if let current = (json["current"] as? NSNumber)?.intValue, current - 1 > agenda.current {
+                    agenda.move(to: current - 1, now: now)
+                }
+                if let banner = MeetingAgenda.banner(json["banner"]) { agenda.banner = banner }
+                self.agenda = agenda
+                Log.info("CMS agenda check: point \(agenda.current + 1)\(agenda.banner == nil ? "" : ", banner") in \(Self.seconds(now - lastCheck))")
+            } catch {
+                if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                    Log.info("CMS agenda check failed: \(error)")
+                }
+            }
+        }
+    }
+
     private func finish(_ request: UUID) {
         guard running.removeValue(forKey: request) != nil else { return }
         answering -= 1
+        lastHelp = ProcessInfo.processInfo.systemUptime
         shown[request] = nil
         if waiting?.id == request { waiting = nil }
     }
@@ -372,8 +472,9 @@ final class MeetingAssistant: ObservableObject {
                 right now (for example because Me said it), reply with only the word NONE and nothing else, \
                 no explanation.
                 """
+        let agenda = agenda.map { "\n\($0.summary(now: ProcessInfo.processInfo.systemUptime))\n\(MeetingAgenda.suggestionRules)\n" } ?? ""
         return """
-            \(conversation)
+            \(conversation)\(agenda)
             \(task)
 
             Unless you reply NONE, reply with only the 6 numbered headlines. No remarks about the notes, \
@@ -462,6 +563,9 @@ final class MeetingAssistant: ObservableObject {
                 let text = options.isEmpty ? suggestion.text : options.joined(separator: "\n")
                 return "**[\(TranscriptWriter.timestamp(Float(suggestion.at)))]** \(about)\n\n\(text)"
             }.joined(separator: "\n\n")
+        }
+        if let agenda {
+            body += "\n\n## Agenda\n\n\(agenda.summary(now: ProcessInfo.processInfo.systemUptime))"
         }
         try? "# \(title) (live)\n\n\(body)\n".write(to: folder.appendingPathComponent("live.md"), atomically: true, encoding: .utf8)
     }
