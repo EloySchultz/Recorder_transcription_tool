@@ -19,6 +19,9 @@ final class MeetingAssistant: ObservableObject {
         let respondsTo: String
         var text: String
         var timing = ""
+        /// The points behind each option, fetched once the headlines are in (one request per option).
+        var details: [Int: String] = [:]
+        var detailsPending = false
 
         struct Option: Identifiable {
             let id: Int
@@ -51,6 +54,13 @@ final class MeetingAssistant: ObservableObject {
                     options[current].points.append(String(match.1))
                 }
             }
+            for index in options.indices {
+                guard let detail = details[options[index].id] else { continue }
+                options[index].points += detail.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .map { $0.replacing(#/^[-•*]\s*/#, with: "") }
+                    .filter { !$0.isEmpty }
+            }
             return options
         }
     }
@@ -82,6 +92,8 @@ final class MeetingAssistant: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     /// Per request: the suggestion it writes to, and when its first words appeared.
     private var shown: [UUID: (suggestion: UUID, at: TimeInterval)] = [:]
+    /// Per suggestion: the requests writing the points behind its options.
+    private var detailTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var meDetector: TurnDetector!
     private(set) var othersDetector: TurnDetector!
     /// "Room" when other people may speak into the microphone too (no call audio, or Group), else "Me".
@@ -155,6 +167,7 @@ final class MeetingAssistant: ObservableObject {
 
     func stop() {
         running.values.forEach { $0.cancel() }
+        detailTasks.values.forEach { $0.cancel() }
         writeTranscript()
     }
 
@@ -200,7 +213,8 @@ final class MeetingAssistant: ObservableObject {
             finish(waiting.id)
         }
         let id = UUID()
-        let user = prompt(trigger: line)
+        let conversation = conversationSoFar()
+        let user = prompt(trigger: line, conversation: conversation)
         let system = system
         answering += 1
         let task = Task {
@@ -225,6 +239,10 @@ final class MeetingAssistant: ObservableObject {
                     shown[id] = nil
                 } else {
                     show(text, request: id, for: line)
+                    if let suggestion = shown[id]?.suggestion {
+                        fetchDetails(for: suggestion, headlines: text, conversation: conversation, claude: claude,
+                                     started: speechEndedAt)
+                    }
                 }
                 let done = ProcessInfo.processInfo.systemUptime
                 var parts: [String] = []
@@ -247,6 +265,52 @@ final class MeetingAssistant: ObservableObject {
         }
         running[id] = task
         waiting = (id, task)
+    }
+
+    /// The points behind each headline, one small request per option at the same time: much faster than
+    /// one reply writing all of them in a row, so they are ready by the time Me has read the headlines.
+    private func fetchDetails(for suggestion: UUID, headlines: String, conversation: String, claude: ClaudeClient,
+                              started: TimeInterval) {
+        guard let index = suggestions.firstIndex(where: { $0.id == suggestion }) else { return }
+        let options = suggestions[index].options
+        guard !options.isEmpty else { return }
+        suggestions[index].detailsPending = true
+        let system = system
+        detailTasks[suggestion] = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for option in options {
+                    let user = """
+                        \(conversation)
+                        You gave Me these options for this moment:
+                        \(headlines)
+
+                        Now write the points behind option \(option.id) only: 2-3 lines starting with "- ", each a \
+                        full sentence Me can say as it stands, giving the reasoning or facts to mention in order \
+                        (reasoning before conclusions). If a conversation technique from the notes fits, name it \
+                        briefly in one of the points. Reply with only these lines.
+                        """
+                    group.addTask {
+                        do {
+                            _ = try await claude.stream(system: system, user: user) { text in
+                                Task { @MainActor in self.setDetails(text, option: option.id, of: suggestion) }
+                            }
+                        } catch {
+                            if !(error is CancellationError) { Log.info("CMS points for option \(option.id) failed: \(error)") }
+                        }
+                    }
+                }
+            }
+            if let index = suggestions.firstIndex(where: { $0.id == suggestion }) {
+                suggestions[index].detailsPending = false
+            }
+            detailTasks[suggestion] = nil
+            Log.info("CMS points done \(Self.seconds(ProcessInfo.processInfo.systemUptime - started))")
+        }
+    }
+
+    private func setDetails(_ text: String, option: Int, of suggestion: UUID) {
+        guard let index = suggestions.firstIndex(where: { $0.id == suggestion }) else { return }
+        suggestions[index].details[option] = text
     }
 
     private func finish(_ request: UUID) {
@@ -277,7 +341,7 @@ final class MeetingAssistant: ObservableObject {
         if waiting?.id == request { waiting = nil }
     }
 
-    private func prompt(trigger: Line?) -> String {
+    private func conversationSoFar() -> String {
         // The last ~20 minutes of talk is plenty for a reply and keeps every request small.
         var transcript = ""
         for line in lines.reversed() {
@@ -285,6 +349,15 @@ final class MeetingAssistant: ObservableObject {
             if transcript.count + entry.count > 20_000 { break }
             transcript = entry + transcript
         }
+        return """
+            Meeting: \(title)
+
+            Transcript so far (live and rough, newest last):
+            \(transcript)
+            """
+    }
+
+    private func prompt(trigger: Line?, conversation: String) -> String {
         let task = trigger == nil
             ? """
                 Me asked for help now. Give the 6 options for this moment: what was said last. If the last \
@@ -297,13 +370,10 @@ final class MeetingAssistant: ObservableObject {
                 no explanation.
                 """
         return """
-            Meeting: \(title)
-
-            Transcript so far (live and rough, newest last):
-            \(transcript)
+            \(conversation)
             \(task)
 
-            Unless you reply NONE, start directly with headline 1. No remarks about the notes, \
+            Unless you reply NONE, reply with only the 6 numbered headlines. No remarks about the notes, \
             about whether the conversation fits them, or about what kind of conversation it is.
             """
     }
@@ -327,8 +397,8 @@ final class MeetingAssistant: ObservableObject {
         a figure comes from, before the figure). Labels and analysis in the notes that are only background for Me \
         are not things to say out loud.
 
-        Always reply with exactly 6 numbered options in the language of the meeting, readable at a glance while \
-        talking. First the 6 headlines, each one short sentence (at most about 12 words) Me can say as it stands.
+        Always give exactly 6 numbered options in the language of the meeting, readable at a glance while \
+        talking. A headline per option, each one short sentence (at most about 12 words) Me can say as it stands.
         1-5. Things Me could say now in response to the last thing said, not to earlier topics the conversation \
         has moved on from: a question to ask, or a reaction, point or remark to mention. If Me was just asked \
         something, all of 1-5 are different answers to that question (reasoning first, facts from the notes \
@@ -338,25 +408,12 @@ final class MeetingAssistant: ObservableObject {
         natural bridge from what is being discussed now: from small talk to the main subject, or from the current \
         point to the next one in the plan. If the notes hold no plan, the most useful way to move the conversation \
         forward.
-        Then a line DETAILS, and for each option its number on a line of its own followed by 2-3 "- " points \
-        that make it concrete: the reasoning or facts to mention in order, as full sentences Me can say as they \
-        stand.
         Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
         experience), leave that part open as [...].
 
         If the notes hold conversation techniques (for example listening, summarising and asking further, \
         SPIN questions, handling objections, a commitment check), use the one that fits the moment in the \
-        options, and name it briefly in that option's points.
-
-        Format:
-        1. headline
-        ...
-        6. headline
-        DETAILS
-        1
-        - point
-        - point
-        ...
+        options.
         """
 
     /// All Markdown, text and PDF files in the folder (and below), newest first, up to ~100k tokens.
@@ -396,7 +453,11 @@ final class MeetingAssistant: ObservableObject {
         if !suggestions.isEmpty {
             body += "\n\n## Suggestions\n\n" + suggestions.reversed().map { suggestion in
                 let about = suggestion.respondsTo.isEmpty ? "Help me now" : "“\(suggestion.respondsTo)”"
-                return "**[\(TranscriptWriter.timestamp(Float(suggestion.at)))]** \(about)\n\n\(suggestion.text)"
+                let options = suggestion.options.map { option in
+                    (["\(option.id). \(option.headline)"] + option.points.map { "    - \($0)" }).joined(separator: "\n")
+                }
+                let text = options.isEmpty ? suggestion.text : options.joined(separator: "\n")
+                return "**[\(TranscriptWriter.timestamp(Float(suggestion.at)))]** \(about)\n\n\(text)"
             }.joined(separator: "\n\n")
         }
         try? "# \(title) (live)\n\n\(body)\n".write(to: folder.appendingPathComponent("live.md"), atomically: true, encoding: .utf8)

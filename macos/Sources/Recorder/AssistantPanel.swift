@@ -152,14 +152,16 @@ struct SuggestionView: View {
                         Image(systemName: open == option.id ? "chevron.down" : "chevron.right")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                            .opacity(option.points.isEmpty ? 0 : 1)
+                            .opacity(option.points.isEmpty && !suggestion.detailsPending ? 0 : 1)
                         (Text("\(option.id). ").bold() + Text(Self.markdown(option.headline)))
                             .font(.title3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { toggle(option.id) }
-                    if open == option.id {
+                    if open == option.id && option.points.isEmpty && suggestion.detailsPending {
+                        ProgressView().controlSize(.small).padding(.leading, 20)
+                    } else if open == option.id && !option.points.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(option.points.enumerated()), id: \.offset) { _, point in
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
