@@ -11,12 +11,22 @@ final class MeetingAssistant: ObservableObject {
         let text: String
     }
 
+    struct Suggestion: Identifiable {
+        let id = UUID()
+        let at: TimeInterval  // seconds into the meeting
+        /// The line it responds to (empty for "help me now").
+        let respondsTo: String
+        var text: String
+        var timing = ""
+    }
+
     @Published private(set) var lines: [Line] = []
-    @Published private(set) var answer = ""
-    /// The line the answer responds to (empty for "help me now").
-    @Published private(set) var answerFor = ""
-    @Published private(set) var isAnswering = false
+    /// Every suggestion of the meeting, newest first; old ones stay so nothing scrolls away.
+    @Published private(set) var suggestions: [Suggestion] = []
+    /// Requests to Claude still running.
+    @Published private(set) var answering = 0
     @Published private(set) var status = "Loading live speech model…"
+    /// Timing of the last request, also when it had nothing to add.
     @Published private(set) var timing = ""
     /// The live speech model has loaded (or failed to).
     @Published private(set) var isReady = false
@@ -28,10 +38,11 @@ final class MeetingAssistant: ObservableObject {
     private let transcriber = LiveTranscriber()
     private let claude: ClaudeClient?
     private var system: [ClaudeClient.SystemBlock] = []
-    private var answerTask: Task<Void, Never>?
-    /// Counts answer requests; only the newest may update the panel.
-    private var generation = 0
-    private var firstWordsAt: TimeInterval?
+    /// The newest request, while it hasn't shown anything yet; a newer turn replaces it.
+    private var waiting: (id: UUID, task: Task<Void, Never>)?
+    private var running: [UUID: Task<Void, Never>] = [:]
+    /// Per request: the suggestion it writes to, and when its first words appeared.
+    private var shown: [UUID: (suggestion: UUID, at: TimeInterval)] = [:]
     private(set) var meDetector: TurnDetector!
     private(set) var othersDetector: TurnDetector!
     /// "Room" when other people may speak into the microphone too (no call audio, or Group), else "Me".
@@ -82,8 +93,10 @@ final class MeetingAssistant: ObservableObject {
         isReady = true
     }
 
+    var isAnswering: Bool { answering > 0 }
+
     func stop() {
-        answerTask?.cancel()
+        running.values.forEach { $0.cancel() }
         writeTranscript()
     }
 
@@ -110,47 +123,66 @@ final class MeetingAssistant: ObservableObject {
 
     private func requestAnswer(for line: Line?, speechEndedAt: TimeInterval, heardAt: TimeInterval? = nil) {
         guard let claude else { return }
-        answerTask?.cancel()
-        generation += 1
-        let current = generation
-        firstWordsAt = nil
+        // A request that hasn't shown anything yet is outdated by the new turn; one that has keeps going.
+        if let waiting {
+            waiting.task.cancel()
+            finish(waiting.id)
+        }
+        let id = UUID()
         let user = prompt(trigger: line)
         let system = system
-        isAnswering = true
-        answerTask = Task {
+        answering += 1
+        let task = Task {
             do {
                 let text = try await claude.stream(system: system, user: user) { [weak self] text in
-                    Task { @MainActor in self?.show(text, for: line, generation: current) }
+                    Task { @MainActor in self?.show(text, request: id, for: line) }
                 }
-                guard generation == current else { return }
-                show(text, for: line, generation: current)
+                guard !Task.isCancelled else { return }
+                show(text, request: id, for: line)
                 let done = ProcessInfo.processInfo.systemUptime
                 var parts: [String] = []
                 if let heardAt { parts.append("heard \(Self.seconds(heardAt - speechEndedAt))") }
-                if let firstWordsAt { parts.append("first words \(Self.seconds(firstWordsAt - speechEndedAt))") }
-                parts.append(firstWordsAt == nil ? "nothing to add (\(Self.seconds(done - speechEndedAt)))"
-                                                 : "done \(Self.seconds(done - speechEndedAt))")
+                if let first = shown[id]?.at { parts.append("first words \(Self.seconds(first - speechEndedAt))") }
+                parts.append(shown[id] == nil ? "nothing to add (\(Self.seconds(done - speechEndedAt)))"
+                                              : "done \(Self.seconds(done - speechEndedAt))")
                 timing = parts.joined(separator: " · ")
+                if let suggestion = shown[id]?.suggestion, let index = suggestions.firstIndex(where: { $0.id == suggestion }) {
+                    suggestions[index].timing = timing
+                }
                 Log.info("CMS answer: \(timing)")
             } catch {
-                guard generation == current, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
-                status = error.localizedDescription
-                Log.info("CMS answer failed: \(error)")
+                if !Task.isCancelled && !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                    status = error.localizedDescription
+                    Log.info("CMS answer failed: \(error)")
+                }
             }
-            if generation == current { isAnswering = false }
+            finish(id)
         }
+        running[id] = task
+        waiting = (id, task)
     }
 
-    /// Shows the answer streamed so far, unless a newer request replaced it.
-    private func show(_ text: String, for line: Line?, generation: Int) {
-        guard generation == self.generation else { return }
-        // "NONE" means nothing needs a response: keep showing the previous answer.
+    private func finish(_ request: UUID) {
+        guard running.removeValue(forKey: request) != nil else { return }
+        answering -= 1
+        shown[request] = nil
+        if waiting?.id == request { waiting = nil }
+    }
+
+    /// Shows the answer streamed so far: the first words add a suggestion on top, later ones update it.
+    private func show(_ text: String, request: UUID, for line: Line?) {
+        guard running[request] != nil else { return }
+        // "NONE" means nothing needs a response: add nothing.
         if "NONE".hasPrefix(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
-        if firstWordsAt == nil {
-            firstWordsAt = ProcessInfo.processInfo.systemUptime
-            answerFor = line?.text ?? ""
+        if let suggestion = shown[request]?.suggestion {
+            if let index = suggestions.firstIndex(where: { $0.id == suggestion }) { suggestions[index].text = text }
+            return
         }
-        answer = text
+        let now = ProcessInfo.processInfo.systemUptime
+        let suggestion = Suggestion(at: now - startedAt, respondsTo: line?.text ?? "", text: text)
+        suggestions.insert(suggestion, at: 0)
+        shown[request] = (suggestion.id, now)
+        if waiting?.id == request { waiting = nil }
     }
 
     private func prompt(trigger: Line?) -> String {
@@ -177,10 +209,12 @@ final class MeetingAssistant: ObservableObject {
         of a call; "Room" is the microphone in a room where several people talk, the user among them, so judge \
         from what is said who is speaking and whether it is addressed to the user.
 
-        When you suggest what Me could say: at most 3 short bullet points, readable at a glance while talking, in \
-        the language of the meeting. Use concrete facts, numbers and names from the user's notes where they help, \
-        and say which note they come from. If the notes don't cover it, say so in a few words and suggest a good \
-        follow-up question instead of guessing.
+        When you help Me respond, list the points Me should mention, as short bullets (keywords and facts, not a \
+        script), at most 4, readable at a glance while talking, in the language of the meeting. Write out an actual \
+        sentence only where the exact wording matters, such as a precise answer, a number, a commitment or a \
+        sensitive point. Use concrete facts, numbers and names from the user's notes where they help, and say which \
+        note they come from. If the notes don't cover it, say so in a few words and suggest a good follow-up \
+        question instead of guessing.
         """
 
     /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.
@@ -212,8 +246,14 @@ final class MeetingAssistant: ObservableObject {
 
     private func writeTranscript() {
         guard !lines.isEmpty else { return }
-        let body = lines.map { "**\($0.speaker)** [\(TranscriptWriter.timestamp(Float($0.at)))]: \($0.text)" }
+        var body = lines.map { "**\($0.speaker)** [\(TranscriptWriter.timestamp(Float($0.at)))]: \($0.text)" }
             .joined(separator: "\n\n")
+        if !suggestions.isEmpty {
+            body += "\n\n## Suggestions\n\n" + suggestions.reversed().map { suggestion in
+                let about = suggestion.respondsTo.isEmpty ? "Help me now" : "“\(suggestion.respondsTo)”"
+                return "**[\(TranscriptWriter.timestamp(Float(suggestion.at)))]** \(about)\n\n\(suggestion.text)"
+            }.joined(separator: "\n\n")
+        }
         try? "# \(title) (live)\n\n\(body)\n".write(to: folder.appendingPathComponent("live.md"), atomically: true, encoding: .utf8)
     }
 

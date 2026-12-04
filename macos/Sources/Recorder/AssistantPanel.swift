@@ -38,27 +38,26 @@ struct AssistantView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if assistant.isAnswering { ProgressView().controlSize(.small) }
-                Text(assistant.isAnswering ? "Thinking…" : "Suggestion")
+                Text(assistant.isAnswering ? "Thinking…" : "Suggestions")
                     .font(.headline)
                 Spacer()
                 Button("Help me now") { assistant.helpNow() }
                     .help("Suggest what to say or ask next (\(HotKey.helpDescription) from any app)")
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !assistant.answerFor.isEmpty {
-                        Text("“\(assistant.answerFor)”")
-                            .font(.caption)
+                VStack(alignment: .leading, spacing: 14) {
+                    if assistant.suggestions.isEmpty {
+                        Text("Suggestions appear here when you're asked something.")
                             .foregroundStyle(.secondary)
-                            .lineLimit(3)
                     }
-                    Text(assistant.answer.isEmpty ? AttributedString("Suggestions appear here when you're asked something.")
-                                                  : Self.markdown(assistant.answer))
-                        .font(.body)
-                        .foregroundStyle(assistant.answer.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // Newest on top; older ones stay, a little dimmer.
+                    ForEach(Array(assistant.suggestions.enumerated()), id: \.element.id) { index, suggestion in
+                        SuggestionView(suggestion: suggestion)
+                            .opacity(index == 0 ? 1 : 0.6)
+                        if index < assistant.suggestions.count - 1 { Divider() }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: .infinity)
             if !assistant.timing.isEmpty {
@@ -94,6 +93,34 @@ struct AssistantView: View {
         }
         .padding(12)
         .frame(minWidth: 300, minHeight: 300)
+    }
+
+}
+
+struct SuggestionView: View {
+    let suggestion: MeetingAssistant.Suggestion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(header)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Text(Self.markdown(suggestion.text))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !suggestion.timing.isEmpty {
+                Text(suggestion.timing)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private var header: String {
+        let time = TranscriptWriter.timestamp(Float(suggestion.at))
+        return suggestion.respondsTo.isEmpty ? "\(time) · Help me now" : "\(time) · “\(suggestion.respondsTo)”"
     }
 
     /// Claude writes bullets with **bold**; show the emphasis, keep the line breaks.

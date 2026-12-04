@@ -101,8 +101,8 @@ enum Main {
                     print(stamp(), "\(line.speaker): \(line.text)")
                     printedLines += 1
                 }
-                if assistant.answer != lastAnswer && !assistant.isAnswering {
-                    lastAnswer = assistant.answer
+                if let newest = assistant.suggestions.first?.text, newest != lastAnswer, !assistant.isAnswering {
+                    lastAnswer = newest
                     print(stamp(), "SUGGESTION:\n\(lastAnswer)")
                 }
                 if assistant.timing != lastTiming { lastTiming = assistant.timing; print(stamp(), "timing:", lastTiming) }
