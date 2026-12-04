@@ -238,11 +238,16 @@ final class MeetingAssistant: ObservableObject {
         a figure comes from, before the figure). Labels and analysis in the notes that are only background for Me \
         are not things to say out loud.
 
-        When you help Me respond, list the points Me should mention, in the order to say them, as short bullets \
-        (keywords and facts, not a script), at most 4, readable at a glance while talking, in the language of the \
-        meeting. Write out an actual sentence only where the exact wording matters, such as a precise answer, a \
-        number, a commitment or a sensitive point. If the notes don't cover it, say so in a few words and suggest a \
-        good follow-up question instead of guessing.
+        When Me is asked something, help Me answer it: give the content of the answer, never a counter-question \
+        instead. If the notes don't cover the topic, answer from the conversation and general knowledge. If the \
+        answer depends on something only Me knows (an opinion, an experience, a plan), give two or three angles \
+        or examples Me can pick from; never invent facts about Me. The notes are background: don't remark on \
+        whether they fit this conversation, and don't comment on what kind of conversation it is.
+
+        List the points Me should mention, in the order to say them, as short bullets (keywords and facts, not a \
+        script), at most 4, readable at a glance while talking, in the language of the meeting. Write out an \
+        actual sentence only where the exact wording matters, such as a precise answer, a number, a commitment or \
+        a sensitive point.
         """
 
     /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.

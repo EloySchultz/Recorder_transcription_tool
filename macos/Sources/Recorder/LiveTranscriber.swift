@@ -43,6 +43,13 @@ actor LiveTranscriber {
             if language == .auto, let detected = results.first?.language, !["nl", "en"].contains(detected) {
                 Log.info("CMS heard \(detected), transcribing again as Dutch")
                 results = try await whisper.transcribe(audioArray: audio, decodeOptions: options(.nl))
+            } else if language == .auto, results.first?.language == "en", Self.confidence(results) < -0.5 {
+                // Unsure English is often misheard Dutch: try Dutch too and keep whichever Whisper is surer of.
+                let dutch = try await whisper.transcribe(audioArray: audio, decodeOptions: options(.nl))
+                if Self.confidence(dutch) > Self.confidence(results) {
+                    Log.info("CMS unsure English, Dutch fits better")
+                    results = dutch
+                }
             }
             let duration = Float(audio.count) / Float(WhisperKit.sampleRate)
             let segments = results.flatMap(\.segments)
@@ -58,6 +65,13 @@ actor LiveTranscriber {
             Log.info("Live transcription failed: \(error)")
             return ""
         }
+    }
+
+    /// Average log probability of the recognised tokens: closer to 0 means Whisper is surer.
+    private static func confidence(_ results: [TranscriptionResult]) -> Float {
+        let segments = results.flatMap(\.segments)
+        guard !segments.isEmpty else { return -.infinity }
+        return segments.reduce(0) { $0 + $1.avgLogprob } / Float(segments.count)
     }
 
     /// Whisper takes very soft speech (someone across the room) for silence or mishears it, so raise each turn
