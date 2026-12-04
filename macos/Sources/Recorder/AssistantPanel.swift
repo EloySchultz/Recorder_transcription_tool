@@ -48,6 +48,7 @@ struct AssistantView: View {
                 Toggle("Automatic", isOn: $assistant.automatic)
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .fixedSize()
                     .help("Also suggest on its own when someone else finishes speaking")
                 Button("Help me now") { assistant.helpNow() }
                     .controlSize(.large)

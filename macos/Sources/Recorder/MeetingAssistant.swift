@@ -262,8 +262,8 @@ final class MeetingAssistant: ObservableObject {
         }
         let task = trigger == nil
             ? """
-                Me asked for help now. Give the 6 options for this moment; if someone recently asked Me \
-                something or expects a reaction, options 1-5 include Me's answer to that.
+                Me asked for help now. Give the 6 options for this moment: what was said last. If the last \
+                lines hold a question to Me that Me hasn't answered yet, options 1-5 are all ways to answer it.
                 """
             : """
                 Someone just finished speaking (the last line). If it is a question or request aimed at Me, or \
@@ -304,9 +304,11 @@ final class MeetingAssistant: ObservableObject {
 
         Always reply with exactly 6 numbered options in the language of the meeting, readable at a glance while \
         talking. First the 6 headlines, each at most about 8 words: the gist of what Me says, not a full sentence.
-        1-5. Things Me could say now about what is being discussed: a question to ask, or a reaction, point or \
-        remark to mention. If Me was just asked something, include Me's answer (reasoning first, facts from the \
-        notes where they help). Mix them as the moment asks.
+        1-5. Things Me could say now in response to the last thing said, not to earlier topics the conversation \
+        has moved on from: a question to ask, or a reaction, point or remark to mention. If Me was just asked \
+        something, all of 1-5 are different answers to that question (reasoning first, facts from the notes \
+        where they help). In a Room line the question to Me is often the last sentence, after the speaker's own \
+        reaction.
         6. Always the next step of the storyline in the notes, said to the people in this conversation, with a \
         natural bridge from what is being discussed now: from small talk to the main subject, or from the current \
         point to the next one in the plan. If the notes hold no plan, the most useful way to move the conversation \
