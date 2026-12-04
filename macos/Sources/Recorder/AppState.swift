@@ -122,7 +122,8 @@ final class AppState: ObservableObject {
 
             let assistant = choice.liveAssist
                 ? MeetingAssistant(title: choice.title.isEmpty ? "Meeting" : choice.title, language: language,
-                                   folder: folder, notesFolder: choice.notesFolder)
+                                   folder: folder, notesFolder: choice.notesFolder,
+                                   micIsRoom: !choice.systemAudio || choice.roomSpeakers)
                 : nil
 
             var system: SystemAudioRecorder?

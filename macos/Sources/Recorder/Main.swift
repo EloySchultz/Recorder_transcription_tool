@@ -85,7 +85,8 @@ enum Main {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("recorder-live-test")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let notesFolder = notes.flatMap { $0.hasDirectoryPath ? $0 : nil }
-        let assistant = MeetingAssistant(title: "Live test", language: language, folder: folder, notesFolder: notesFolder)
+        let assistant = MeetingAssistant(title: "Live test", language: language, folder: folder, notesFolder: notesFolder,
+                                         micIsRoom: false)
         let start = ProcessInfo.processInfo.systemUptime
         func stamp() -> String { String(format: "[%5.1fs]", ProcessInfo.processInfo.systemUptime - start) }
         var printedLines = 0
@@ -108,7 +109,7 @@ enum Main {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        while assistant.status.hasPrefix("Loading") { try await Task.sleep(for: .milliseconds(100)) }
+        while !assistant.isReady { try await Task.sleep(for: .milliseconds(100)) }
 
         // Feed the file in 100 ms pieces at real speed, as the system audio tap would.
         let file = try AVAudioFile(forReading: audio)

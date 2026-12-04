@@ -107,7 +107,9 @@ final class TurnDetector: @unchecked Sendable {
         let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(frame.count)).squareRoot()
         // About -48 dBFS at least, and clearly above the background noise.
         let loud = rms > max(0.004, noiseFloor * 4)
-        if !loud { noiseFloor = noiseFloor * 0.95 + rms * 0.05 }
+        // The floor drops to real quiet quickly but rises only over ~10 s, so the short dips between
+        // words in continuous speech don't push it up until the speech itself counts as noise.
+        noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor + (rms - noiseFloor) * 0.003
 
         let framesPerSecond = Double(WhisperKit.sampleRate) / Double(Self.frameLength)
         if !inTurn {

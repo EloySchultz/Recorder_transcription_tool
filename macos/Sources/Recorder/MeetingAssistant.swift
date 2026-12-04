@@ -18,6 +18,8 @@ final class MeetingAssistant: ObservableObject {
     @Published private(set) var isAnswering = false
     @Published private(set) var status = "Loading live speech model…"
     @Published private(set) var timing = ""
+    /// The live speech model has loaded (or failed to).
+    @Published private(set) var isReady = false
 
     let title: String
     private let language: TranscriptLanguage
@@ -32,14 +34,17 @@ final class MeetingAssistant: ObservableObject {
     private var firstWordsAt: TimeInterval?
     private(set) var meDetector: TurnDetector!
     private(set) var othersDetector: TurnDetector!
+    /// "Room" when other people may speak into the microphone too (no call audio, or Group), else "Me".
+    private let micSpeaker: String
 
-    init(title: String, language: TranscriptLanguage, folder: URL, notesFolder: URL?) {
+    init(title: String, language: TranscriptLanguage, folder: URL, notesFolder: URL?, micIsRoom: Bool) {
         self.title = title
         self.language = language
         self.folder = folder
+        micSpeaker = micIsRoom ? "Room" : "Me"
         claude = APIKeyStore.load().map { ClaudeClient(apiKey: $0) }
-        meDetector = TurnDetector(label: "Me") { [weak self] turn in
-            Task { await self?.heard(turn, speaker: "Me") }
+        meDetector = TurnDetector(label: "Me") { [weak self, micSpeaker] turn in
+            Task { await self?.heard(turn, speaker: micSpeaker) }
         }
         othersDetector = TurnDetector(label: "Others") { [weak self] turn in
             Task { await self?.heard(turn, speaker: "Others") }
@@ -74,6 +79,7 @@ final class MeetingAssistant: ObservableObject {
         } catch {
             status = "Live speech model failed to load: \(error.localizedDescription)"
         }
+        isReady = true
     }
 
     func stop() {
@@ -89,12 +95,15 @@ final class MeetingAssistant: ObservableObject {
     private func heard(_ turn: SpeechTurn, speaker: String) async {
         let text = await transcriber.transcribe(turn.audio, language: language)
         let heardAt = ProcessInfo.processInfo.systemUptime
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else {
+            Log.info("CMS dropped \(speaker) turn (\(Self.seconds(turn.duration)) of audio): no speech recognised")
+            return
+        }
         let line = Line(speaker: speaker, at: turn.speechEndedAt - turn.duration - startedAt, text: text)
         lines.append(line)
-        Log.info("CMS heard \(speaker) \(Self.seconds(heardAt - turn.speechEndedAt)) after speech ended")
-        // Only react when the other side has finished speaking; a cut-off long turn isn't finished yet.
-        if speaker == "Others" && turn.speakerPaused {
+        Log.info("CMS heard \(speaker) (\(Self.seconds(turn.duration)) of audio, \(text.count) characters) \(Self.seconds(heardAt - turn.speechEndedAt)) after speech ended")
+        // React when someone other than (only) Me has finished speaking; a cut-off long turn isn't finished yet.
+        if speaker != "Me" && turn.speakerPaused {
             requestAnswer(for: line, speechEndedAt: turn.speechEndedAt, heardAt: heardAt)
         }
     }
@@ -153,22 +162,25 @@ final class MeetingAssistant: ObservableObject {
             transcript = entry + transcript
         }
         let task = trigger == nil
-            ? "Me pressed \"help me now\". Suggest what Me could say or ask next."
-            : "Others just finished speaking (the last line). Does Me need to respond?"
+            ? "Me pressed \"help me now\". Always suggest what Me could say or ask next; never reply NONE."
+            : """
+                Someone just finished speaking (the last line). If it is a question or request aimed at Me, or \
+                something Me should respond to, suggest what Me could say. If nothing needs a response from Me \
+                right now (for example because Me said it), reply with exactly: NONE
+                """
         return "Meeting: \(title)\n\nTranscript so far (live and rough, newest last):\n\(transcript)\n\(task)"
     }
 
     private static let instructions = """
         You help the user ("Me") during a live meeting. The transcript is produced live by speech recognition, \
-        so expect misheard words. "Others" is everyone on the other side of the call.
+        so expect misheard words. Speakers: "Me" is the user's microphone; "Others" is everyone on the other side \
+        of a call; "Room" is the microphone in a room where several people talk, the user among them, so judge \
+        from what is said who is speaking and whether it is addressed to the user.
 
-        Read the transcript, focusing on the last line. If it is a question or request aimed at Me, or something \
-        Me should respond to, write what Me could say: at most 3 short bullet points, readable at a glance while \
-        talking, in the language of the meeting. Use concrete facts, numbers and names from the user's notes \
-        where they help, and say which note they come from. If the notes don't cover it, say so in a few words \
-        and suggest a good follow-up question instead of guessing.
-
-        If nothing needs a response from Me right now, reply with exactly: NONE
+        When you suggest what Me could say: at most 3 short bullet points, readable at a glance while talking, in \
+        the language of the meeting. Use concrete facts, numbers and names from the user's notes where they help, \
+        and say which note they come from. If the notes don't cover it, say so in a few words and suggest a good \
+        follow-up question instead of guessing.
         """
 
     /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.
