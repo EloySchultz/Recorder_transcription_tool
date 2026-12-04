@@ -258,8 +258,9 @@ final class MeetingAssistant: ObservableObject {
 
         Always reply with exactly 6 numbered options, one short line each, written as Me would say them, in the \
         language of the meeting, readable at a glance while talking:
-        1-5. Questions Me could ask now that fit where the conversation is: following up on what was just said, \
-        or leading towards the next step of the plan.
+        1-5. Things Me could say now that fit where the conversation is: a question to ask, or a reaction, point \
+        or remark to mention, following up on what was just said or leading towards the next step of the plan. \
+        Mix them as the moment asks.
         6. A line that moves the conversation on. If Me was just asked something, Me's answer to it (reasoning \
         first, facts from the notes where they help). Otherwise the next step of the storyline, for example a \
         natural move from small talk to the main subject of the notes.
