@@ -72,7 +72,12 @@ final class MeetingAssistant: ObservableObject {
         if let notesFolder { notes = await Task.detached { Self.loadNotes(from: notesFolder) }.value }
         system = [ClaudeClient.SystemBlock(text: Self.instructions, cached: notes.isEmpty)]
         if !notes.isEmpty {
-            system.append(ClaudeClient.SystemBlock(text: "The user's notes for this meeting:\n\n\(notes)", cached: true))
+            system.append(ClaudeClient.SystemBlock(text: """
+                Background notes Me prepared. They may only matter later in the conversation, or not at all; \
+                follow the conversation, not the notes.
+
+                \(notes)
+                """, cached: true))
         }
         if let claude {
             Task {
@@ -219,7 +224,16 @@ final class MeetingAssistant: ObservableObject {
                 right now (for example because Me said it), reply with only the word NONE and nothing else, \
                 no explanation.
                 """
-        return "Meeting: \(title)\n\nTranscript so far (live and rough, newest last):\n\(transcript)\n\(task)"
+        return """
+            Meeting: \(title)
+
+            Transcript so far (live and rough, newest last):
+            \(transcript)
+            \(task)
+
+            Unless you reply NONE, start directly with the points: something concrete Me can say now. No remarks about the notes, \
+            about whether the conversation fits them, or about what kind of conversation it is.
+            """
     }
 
     private static let instructions = """
@@ -227,6 +241,10 @@ final class MeetingAssistant: ObservableObject {
         so expect misheard words. Speakers: "Me" is the user's microphone; "Others" is everyone on the other side \
         of a call; "Room" is the microphone in a room where several people talk, the user among them, so judge \
         from what is said who is speaking and whether it is addressed to the user.
+
+        Help with the conversation as it actually goes. Conversations often start with small talk or drift to other \
+        topics: then help Me take part in that naturally (respond, keep it going), and bring in the notes only once \
+        the conversation gets to their subject.
 
         The notes often hold Me's preparation: a strategy or storyline for the conversation, the order in which to \
         bring things up, and rules for how to talk. Follow that plan. Work out from the transcript where in it the \
@@ -241,8 +259,7 @@ final class MeetingAssistant: ObservableObject {
         When Me is asked something, help Me answer it: give the content of the answer, never a counter-question \
         instead. If the notes don't cover the topic, answer from the conversation and general knowledge. If the \
         answer depends on something only Me knows (an opinion, an experience, a plan), give two or three angles \
-        or examples Me can pick from; never invent facts about Me. The notes are background: don't remark on \
-        whether they fit this conversation, and don't comment on what kind of conversation it is.
+        or examples Me can pick from; never invent facts about Me.
 
         List the points Me should mention, in the order to say them, as short bullets (keywords and facts, not a \
         script), at most 4, readable at a glance while talking, in the language of the meeting. Write out an \
