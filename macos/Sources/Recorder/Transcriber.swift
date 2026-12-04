@@ -172,7 +172,7 @@ actor Transcriber {
 
     /// Whisper invents text during silence (e.g. "Ondertiteling door..."), which happens
     /// a lot on the mic track while others talk. Drop low-confidence and known-junk segments.
-    private static func isSpeech(_ segment: TranscriptionSegment, audioDuration: Float) -> Bool {
+    static func isSpeech(_ segment: TranscriptionSegment, audioDuration: Float) -> Bool {
         if segment.noSpeechProb > 0.6 && segment.avgLogprob < -0.7 { return false }
         if segment.compressionRatio > 2.4 { return false }
         if segment.start >= audioDuration { return false }

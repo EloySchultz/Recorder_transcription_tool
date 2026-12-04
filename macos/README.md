@@ -1,6 +1,6 @@
 # Recorder for macOS
 
-A menu bar app that records meetings and transcribes them on this Mac. Nothing leaves the machine.
+A menu bar app that records meetings and transcribes them on this Mac. Nothing leaves the machine, unless you turn on **Live assist** for a meeting (see below).
 
 - **Me**: your microphone
 - **Speaker 1, 2, …**: everything the Mac plays (Teams, Zoom, Meet…), captured with a Core Audio process tap and split per voice
@@ -24,6 +24,27 @@ Each meeting lands in `~/Documents/Meetings/<date time> <title>/` with `me.m4a` 
 Audio is kept for 14 days: after that `me.m4a` and `others.m4a` are moved to the Trash (checked at launch and every 6 hours). Transcripts and `meeting.json` stay. Audio of a meeting that is still waiting to be transcribed is never removed. Re-transcribing needs the audio, so do that within the 14 days.
 
 Stopping a recording queues it for transcription, so you can start the next recording right away. Meetings are transcribed one at a time in ~30-second pieces. **Pause** in the menu stops after the current piece and uses no CPU until you resume. A meeting whose `meeting.json` has no `transcript` yet is still waiting; it is picked up again the next time Recorder starts (from the beginning of that meeting).
+
+## Live assist (CMS)
+
+Turn on **Live assist** in the start dialog to get help while the meeting is going. Pick a **Notes folder** (any folder or Obsidian vault with `.md`/`.txt` files) whose notes Claude may use.
+
+- Each turn is transcribed as soon as the speaker pauses (~0.7 s of quiet), with a second copy of the speech model, and shown in a floating **Live assist** window. Lines are labelled **Me** (microphone) and **Others** (the call).
+- When **Others** finish speaking, Claude gets the meeting so far plus your notes and suggests what you could say (at most 3 bullets). If nothing needs an answer, the window keeps the previous suggestion.
+- **Help me now** (or **⌃⌥⌘H** from any app) asks for a suggestion right away.
+- The window shows how long it took after the speaker stopped: when the line was heard, when the first words of the suggestion appeared, and when it was done.
+- The live transcript is saved as `live.md` in the meeting folder. The normal transcript is still made afterwards.
+- While live assist runs, the transcription queue is paused, and it resumes when you stop recording.
+
+This sends the live transcript and the notes (up to ~400,000 characters, newest files first) to Claude. Under **Live assist** in the Recorder window, set:
+
+- **Endpoint**: the Claude API (`https://api.anthropic.com/v1/messages`, the default) or Claude on Microsoft Foundry (`https://<resource>.services.ai.azure.com/anthropic/v1/messages`)
+- **Model or deployment**: a model name, or on Foundry the deployment name (e.g. `claude-sonnet-4-6`)
+- **API key**: stored in the keychain
+
+Answers use low effort to keep them fast. The notes are cached for an hour, so later answers don't resend them in full.
+
+Use headphones with live assist: through speakers, the microphone also picks up the call, so the other side's words also show up as **Me**.
 
 ## Build
 
@@ -50,4 +71,7 @@ On the first recording macOS asks for **Microphone** and **System Audio Recordin
 Recorder.app/Contents/MacOS/Recorder --transcribe "<meeting folder>" [auto|nl|en] [--room]   # re-transcribe
 Recorder.app/Contents/MacOS/Recorder --capture <seconds> <folder>                  # record without UI
 Recorder.app/Contents/MacOS/Recorder --cleanup ~/Documents/Meetings                 # remove audio older than 14 days now
+Recorder.app/Contents/MacOS/Recorder --live-test <audio file> [notes folder] [auto|nl|en]  # play a file through live assist and print timings
 ```
+
+`--live-test` takes the key from `ANTHROPIC_API_KEY` or `ANTHROPIC_FOUNDRY_API_KEY` (or the keychain), and the endpoint and model from `RECORDER_CMS_ENDPOINT` and `RECORDER_CMS_MODEL` (or the app's settings).

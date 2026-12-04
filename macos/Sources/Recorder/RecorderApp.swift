@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var phaseObserver: AnyCancellable?
     private var sizeObserver: AnyCancellable?
     private var hotKey: HotKey?
+    private var helpHotKey: HotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // New items are placed leftmost, which on a crowded notched menu bar is behind the notch.
@@ -54,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.fitToContent() }
 
-        hotKey = HotKey { [weak self] in self?.state.startOrStopFromShortcut() }
+        hotKey = HotKey.startStop { [weak self] in self?.state.startOrStopFromShortcut() }
+        helpHotKey = HotKey.help { [weak self] in self?.state.helpNow() }
 
         showWindow()
         fitToContent()
@@ -193,6 +195,7 @@ struct RecorderMenu: View {
 
             Divider()
 
+            APIKeyField(state: state)
 
             Picker("Language", selection: $state.language) {
                 ForEach(TranscriptLanguage.allCases) { Text($0.label).tag($0) }
@@ -216,6 +219,45 @@ struct RecorderMenu: View {
         }
         .padding(14)
         .frame(width: 300)
+    }
+}
+
+/// Where live assist reaches Claude: endpoint, model (deployment on Foundry) and key (stored in the keychain).
+struct APIKeyField: View {
+    @ObservedObject var state: AppState
+    @State private var expanded = false
+    @State private var endpoint = ClaudeClient.endpoint
+    @State private var model = ClaudeClient.model
+    @State private var key = ""
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Endpoint", text: $endpoint)
+                    .onSubmit { ClaudeClient.endpoint = endpoint }
+                TextField("Model or deployment", text: $model)
+                    .onSubmit { ClaudeClient.model = model }
+                HStack {
+                    SecureField(state.hasAPIKey ? "Key saved (type to replace)" : "API key", text: $key)
+                        .onSubmit(save)
+                    Button("Save", action: save)
+                }
+            }
+            .font(.caption)
+            .padding(.top, 4)
+        } label: {
+            Text(state.hasAPIKey ? "Live assist: \(model)" : "Live assist: no API key")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func save() {
+        ClaudeClient.endpoint = endpoint
+        ClaudeClient.model = model
+        if !key.isEmpty { state.saveAPIKey(key) }
+        key = ""
+        expanded = false
     }
 }
 

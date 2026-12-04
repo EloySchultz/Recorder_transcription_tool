@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// Starts the menu bar app, or runs a command-line tool:
@@ -6,6 +7,9 @@ import Foundation
 ///                                                         apart the voices on the microphone
 ///   Recorder --capture <seconds> <folder>                 record both tracks without the UI (for testing)
 ///   Recorder --cleanup <meetings folder>                  move audio older than 14 days to the Trash
+///   Recorder --live-test <audio file> [notes folder] [auto|nl|en]
+///                                                         play a file through live assist at real speed as
+///                                                         "Others" and print what it hears and suggests
 @main
 enum Main {
     // Synchronous on purpose: running the app's run loop inside an async main would block
@@ -26,6 +30,10 @@ enum Main {
         case "--cleanup" where arguments.count >= 2:
             let cleaned = AudioCleanup.run(in: URL(fileURLWithPath: arguments[1]))
             print(cleaned.isEmpty ? "Nothing older than 14 days." : cleaned.map(\.lastPathComponent).joined(separator: "\n"))
+        case "--live-test" where arguments.count >= 2:
+            let notes = arguments[safe: 2].map { URL(fileURLWithPath: $0) }
+            let language = TranscriptLanguage(rawValue: arguments.last ?? "") ?? .auto
+            runCommand { try await liveTest(audio: URL(fileURLWithPath: arguments[1]), notes: notes, language: language) }
         default:
             MainActor.assumeIsolated { RecorderApp.main() }
         }
@@ -70,6 +78,59 @@ enum Main {
             print("[\(Int(Date().timeIntervalSince(start)))s] \(Int(progress * 100))% \(message)")
         }
         print("Wrote \(url.path) in \(Int(Date().timeIntervalSince(start)))s")
+    }
+
+    @MainActor
+    private static func liveTest(audio: URL, notes: URL?, language: TranscriptLanguage) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("recorder-live-test")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let notesFolder = notes.flatMap { $0.hasDirectoryPath ? $0 : nil }
+        let assistant = MeetingAssistant(title: "Live test", language: language, folder: folder, notesFolder: notesFolder)
+        let start = ProcessInfo.processInfo.systemUptime
+        func stamp() -> String { String(format: "[%5.1fs]", ProcessInfo.processInfo.systemUptime - start) }
+        var printedLines = 0
+        var lastAnswer = ""
+        var lastTiming = ""
+        var lastStatus = ""
+        let poll = Task { @MainActor in
+            while !Task.isCancelled {
+                if assistant.status != lastStatus { lastStatus = assistant.status; print(stamp(), "status:", lastStatus) }
+                while printedLines < assistant.lines.count {
+                    let line = assistant.lines[printedLines]
+                    print(stamp(), "\(line.speaker): \(line.text)")
+                    printedLines += 1
+                }
+                if assistant.answer != lastAnswer && !assistant.isAnswering {
+                    lastAnswer = assistant.answer
+                    print(stamp(), "SUGGESTION:\n\(lastAnswer)")
+                }
+                if assistant.timing != lastTiming { lastTiming = assistant.timing; print(stamp(), "timing:", lastTiming) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        while assistant.status.hasPrefix("Loading") { try await Task.sleep(for: .milliseconds(100)) }
+
+        // Feed the file in 100 ms pieces at real speed, as the system audio tap would.
+        let file = try AVAudioFile(forReading: audio)
+        let format = file.processingFormat
+        let piece = AVAudioFrameCount(format.sampleRate / 10)
+        let sink = assistant.othersDetector.sink
+        var next = ProcessInfo.processInfo.systemUptime
+        while file.framePosition < file.length {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: piece) else { break }
+            try file.read(into: buffer, frameCount: piece)
+            if let samples = buffer.floatChannelData?[0] {
+                sink(samples, buffer.stride, Int(buffer.frameLength), format.sampleRate)
+            }
+            next += 0.1
+            try await Task.sleep(for: .seconds(max(0, next - ProcessInfo.processInfo.systemUptime)))
+        }
+        // Trailing quiet, so the last turn ends.
+        let silence = [Float](repeating: 0, count: Int(format.sampleRate) * 2)
+        silence.withUnsafeBufferPointer { sink($0.baseAddress!, 1, silence.count, format.sampleRate) }
+        try await Task.sleep(for: .seconds(12))
+        poll.cancel()
+        assistant.stop()
     }
 
     private static func capture(seconds: Double, folder: URL) async throws {

@@ -6,6 +6,8 @@ final class MicRecorder {
     private let engine = AVAudioEngine()
     private var file: AVAudioFile?
     let level = AudioLevel()
+    /// Also gets the samples as they are recorded (for live assist). Set before start().
+    var liveSink: SampleSink?
 
     static func requestPermission() async throws {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -33,6 +35,7 @@ final class MicRecorder {
 
         let monoFormat = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)!
         let level = self.level
+        let liveSink = self.liveSink
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
             guard let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength),
                   let source = buffer.floatChannelData, let target = mono.floatChannelData else { return }
@@ -40,6 +43,7 @@ final class MicRecorder {
             // Use the first channel; multi-channel interfaces otherwise come out loud or phased.
             target[0].update(from: source[0], count: Int(buffer.frameLength))
             level.record(source[0], stride: 1, count: Int(buffer.frameLength))
+            liveSink?(source[0], 1, Int(buffer.frameLength), format.sampleRate)
             try? file.write(from: mono)
         }
         engine.prepare()

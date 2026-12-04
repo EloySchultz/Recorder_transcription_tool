@@ -14,6 +14,8 @@ final class SystemAudioRecorder {
     /// Without the System Audio Recording permission macOS delivers silence instead of an error.
     private(set) var heardAudio = false
     let level = AudioLevel()
+    /// Also gets the samples as they are recorded (for live assist). Set before start().
+    var liveSink: SampleSink?
 
     func start(writingTo url: URL) throws {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -49,6 +51,7 @@ final class SystemAudioRecorder {
         let file = try AVAudioFile(forWriting: url, settings: aacSettings(for: format),
                                    commonFormat: .pcmFormatFloat32, interleaved: format.isInterleaved)
         self.file = file
+        let liveSink = self.liveSink
 
         try check(AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, queue) { [weak self] _, inputData, _, _, _ in
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: inputData, deallocator: nil) else { return }
@@ -57,6 +60,7 @@ final class SystemAudioRecorder {
             }
             if let samples = buffer.floatChannelData?[0] {
                 self?.level.record(samples, stride: buffer.stride, count: Int(buffer.frameLength))
+                liveSink?(samples, buffer.stride, Int(buffer.frameLength), format.sampleRate)
             }
             try? file.write(from: buffer)
         }, "create IO proc")

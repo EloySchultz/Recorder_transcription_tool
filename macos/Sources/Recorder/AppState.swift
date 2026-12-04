@@ -34,6 +34,12 @@ final class AppState: ObservableObject {
     private var system: SystemAudioRecorder?
     private var meetingFolder: URL?
     private var recordingRoomSpeakers = false
+    /// Live assist (CMS) for the meeting being recorded, if it was turned on.
+    @Published private(set) var assistant: MeetingAssistant?
+    private var assistantPanel: AssistantPanel?
+    /// Whether the user had paused the queue before live assist paused it.
+    private var pausedBeforeLiveAssist = false
+    @Published private(set) var hasAPIKey = APIKeyStore.load() != nil
     /// Closes the menu bar popover, so it doesn't linger behind (and after) the new-recording dialog.
     var closePopover: () -> Void = {}
 
@@ -114,15 +120,22 @@ final class AppState: ObservableObject {
             let folder = uniqueFolder(named: folderName(for: startedAt))
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
+            let assistant = choice.liveAssist
+                ? MeetingAssistant(title: choice.title.isEmpty ? "Meeting" : choice.title, language: language,
+                                   folder: folder, notesFolder: choice.notesFolder)
+                : nil
+
             var system: SystemAudioRecorder?
             if choice.systemAudio {
                 system = SystemAudioRecorder()
+                system?.liveSink = assistant?.othersDetector.sink
                 try system?.start(writingTo: folder.appendingPathComponent("others.m4a"))
                 Log.info("System audio capture started")
             }
             var mic: MicRecorder?
             if choice.microphone {
                 mic = MicRecorder()
+                mic?.liveSink = assistant?.meDetector.sink
                 do {
                     try mic?.start(writingTo: folder.appendingPathComponent("me.m4a"))
                 } catch {
@@ -137,6 +150,7 @@ final class AppState: ObservableObject {
             meetingFolder = folder
             recordingTitle = choice.title
             recordingRoomSpeakers = choice.roomSpeakers
+            if let assistant { startLiveAssist(assistant) }
             phase = .recording(since: startedAt)
             status = ""
         } catch {
@@ -154,6 +168,7 @@ final class AppState: ObservableObject {
         mic = nil
         system = nil
         meetingFolder = nil
+        stopLiveAssist()
         phase = .idle
 
         let title = recordingTitle.isEmpty ? "Meeting" : recordingTitle
@@ -175,6 +190,38 @@ final class AppState: ObservableObject {
             : "No meeting audio was captured. If you just allowed system audio recording, record again. Otherwise allow Recorder under System Settings → Privacy & Security → Screen & System Audio Recording → System Audio Recording Only."
         queue.append(folder)
         startWorkerIfNeeded()
+    }
+
+    // MARK: - Live assist
+
+    private func startLiveAssist(_ assistant: MeetingAssistant) {
+        self.assistant = assistant
+        assistantPanel = AssistantPanel(assistant: assistant)
+        // The live model and the queue would compete for the same chips; finished meetings can wait.
+        pausedBeforeLiveAssist = isPaused
+        if !isPaused { togglePause() }
+        Log.info("Live assist started")
+    }
+
+    private func stopLiveAssist() {
+        guard let assistant else { return }
+        assistant.stop()
+        assistantPanel?.close()
+        assistantPanel = nil
+        self.assistant = nil
+        if isPaused && !pausedBeforeLiveAssist { togglePause() }
+        Log.info("Live assist stopped")
+    }
+
+    /// The ⌃⌥⌘H shortcut.
+    func helpNow() {
+        assistantPanel?.show()
+        assistant?.helpNow()
+    }
+
+    func saveAPIKey(_ key: String) {
+        APIKeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
+        hasAPIKey = APIKeyStore.load() != nil
     }
 
     // MARK: - Transcription queue
