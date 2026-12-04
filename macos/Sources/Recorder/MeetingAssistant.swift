@@ -73,8 +73,10 @@ final class MeetingAssistant: ObservableObject {
         system = [ClaudeClient.SystemBlock(text: Self.instructions, cached: notes.isEmpty)]
         if !notes.isEmpty {
             system.append(ClaudeClient.SystemBlock(text: """
-                Background notes Me prepared. They may only matter later in the conversation, or not at all; \
-                follow the conversation, not the notes.
+                Notes Me prepared for this conversation. The people Me is talking to are the ones the notes are \
+                about (for an appraisal, the manager), even while the talk is still small talk or about something \
+                else: that is the warm-up, and the plan applies once the conversation gets there. Never suggest \
+                this is a different meeting or that the plan is for later.
 
                 \(notes)
                 """, cached: true))
@@ -270,9 +272,10 @@ final class MeetingAssistant: ObservableObject {
         1-5. Things Me could say now about what is being discussed: a question to ask, or a reaction, point or \
         remark to mention. If Me was just asked something, include Me's answer (reasoning first, facts from the \
         notes where they help). Mix them as the moment asks.
-        6. Always the next step of the storyline in the notes, with a natural bridge from what is being discussed \
-        now: from small talk to the main subject, or from the current point to the next one in the plan. If the \
-        notes hold no plan, the most useful way to move the conversation forward.
+        6. Always the next step of the storyline in the notes, said to the people in this conversation, with a \
+        natural bridge from what is being discussed now: from small talk to the main subject, or from the current \
+        point to the next one in the plan. If the notes hold no plan, the most useful way to move the conversation \
+        forward.
         Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
         experience), leave that part open as [...].
         """
