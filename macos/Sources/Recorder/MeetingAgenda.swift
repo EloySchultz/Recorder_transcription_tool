@@ -13,17 +13,6 @@ struct MeetingAgenda {
         var spent: TimeInterval = 0
     }
 
-    /// A suggestion to move on, link, park or extend, when the current point runs out of time.
-    struct Banner {
-        struct Option: Identifiable {
-            let id = UUID()
-            let label: String
-            let say: String
-        }
-        let title: String
-        let options: [Option]
-    }
-
     var goal: String
     /// What Me needs from this meeting at least (for Me, not to say).
     var minimum: String
@@ -33,7 +22,6 @@ struct MeetingAgenda {
     /// Uptimes (ProcessInfo.systemUptime) of the DAT and of the move to the current point.
     let startedAt: TimeInterval
     var currentSince: TimeInterval
-    var banner: Banner?
 
     func spent(on index: Int, now: TimeInterval) -> TimeInterval {
         items[index].spent + (index == current ? now - currentSince : 0)
@@ -60,7 +48,6 @@ struct MeetingAgenda {
         items[current].spent += now - currentSince
         current = index
         currentSince = now
-        banner = nil
     }
 
     /// The agenda and the clock, for Claude.
@@ -116,15 +103,6 @@ struct MeetingAgenda {
                     priority: ["must", "should", "could"].contains(priority) ? priority : "should")
     }
 
-    static func banner(_ json: Any?) -> Banner? {
-        guard let json = json as? [String: Any], let title = json["title"] as? String else { return nil }
-        let options = (json["options"] as? [[String: Any]] ?? []).compactMap { option -> Banner.Option? in
-            guard let label = option["label"] as? String, let say = option["say"] as? String else { return nil }
-            return Banner.Option(label: label, say: say)
-        }
-        return options.isEmpty ? nil : Banner(title: title, options: options)
-    }
-
     /// The JSON object in a reply, also when Claude wraps it in a code block or adds a word.
     static func json(_ text: String) -> [String: Any]? {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
@@ -149,15 +127,14 @@ struct MeetingAgenda {
         {"current": the number of the agenda point being discussed now, \
         "add": [{"title": "2-4 words", "minutes": 5, "priority": "should"}] only for subjects someone explicitly \
         asked to discuss that are not on the agenda (usually empty), \
-        "banner": null}
-        Give a banner instead of null only when the current point has used most of its time without being \
-        wrapped up, or when the time left doesn't fit the open must points: \
-        {"title": "short, for example: 10 min left, 2 must points open", \
-        "options": [{"label": "2-5 words", "say": "one sentence Me can say"}]} with 2-3 options. Weigh: move on \
-        to the next point; link this point to an open one when they depend on each other (so both get \
-        discussed); park it with a concrete follow-up appointment; ask for some extra time; summarise and \
-        close. Protect the minimum result: never suggest accepting a number, offer or conclusion under time \
-        pressure; prefer a follow-up appointment.
+        "next": "one short sentence (at most about 15 words) Me can say to round off the current point and move \
+        on to the next agenda point, bridging from what was said on this point"}
+        Only give a later number for current when the conversation is clearly about that point now; when \
+        unsure, keep the current one. When time is short and must points are still open, "next" is the best way \
+        out instead: link this point to an open one that depends on it, park it with a concrete follow-up \
+        appointment, or ask for a few more minutes. Never suggest accepting a number, offer or conclusion under \
+        time pressure; protect the minimum result. On the last point, "next" is the close: a short summary and \
+        the follow-up appointment.
         """
 
     static let suggestionRules = """

@@ -221,90 +221,67 @@ struct SuggestionView: View {
 /// Where the meeting is on the DAT, with the time left; click the title for the whole DAT.
 struct AgendaView: View {
     @ObservedObject var assistant: MeetingAssistant
-    /// The whole DAT is shown at first, so Me can say it; it folds once the meeting is on its second point.
-    @State private var showsDAT = true
 
     var body: some View {
         if let agenda = assistant.agenda {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let now = ProcessInfo.processInfo.systemUptime
                     let left = agenda.leftOnCurrent(now: now)
                     let atRisk = agenda.mustPointsAtRisk(now: now)
                     HStack(spacing: 8) {
                         Button { assistant.moveAgenda(by: -1) } label: { Image(systemName: "chevron.left") }
+                            .buttonStyle(.plain)
                             .disabled(agenda.current == 0)
                             .help("Previous agenda point (←)")
-                        Button { showsDAT.toggle() } label: {
-                            Text("\(agenda.items[agenda.current].title) (\(agenda.current + 1)/\(agenda.items.count))")
-                                .font(.title3.bold())
-                                .lineLimit(1)
+                        Button { assistant.showsDAT.toggle() } label: {
+                            HStack(spacing: 4) {
+                                Text("\(agenda.items[agenda.current].title) (\(agenda.current + 1)/\(agenda.items.count))")
+                                    .font(.title3.bold())
+                                    .lineLimit(1)
+                                Image(systemName: assistant.showsDAT ? "chevron.up" : "chevron.down")
+                                    .font(.caption)
+                            }
                         }
                         .buttonStyle(.plain)
                         .help("Show or hide the whole DAT")
                         Button { assistant.moveAgenda(by: 1) } label: { Image(systemName: "chevron.right") }
+                            .buttonStyle(.plain)
                             .disabled(agenda.current == agenda.items.count - 1)
                             .help("Next agenda point (→)")
                         Spacer()
-                        Text(left >= 0 ? "\(MeetingAgenda.clock(left)) on this point" : "\(MeetingAgenda.clock(-left)) over")
+                        Text(left >= 0 ? MeetingAgenda.clock(left) : "+\(MeetingAgenda.clock(-left))")
                             .foregroundStyle(left < 60 ? .orange : .primary)
-                        Text("· \(MeetingAgenda.clock(max(0, agenda.leftInTotal(now: now)))) left")
+                            .bold()
+                        Text("/ \(MeetingAgenda.clock(max(0, agenda.leftInTotal(now: now))))")
                         if atRisk > 0 {
-                            Text("⚠ \(atRisk) must open").foregroundStyle(.orange).bold()
+                            Text("⚠ \(atRisk) must").foregroundStyle(.orange).bold()
                         }
                     }
                     .font(.body.monospacedDigit())
+                    .help("Time left on this point / in the meeting")
                 }
-                if showsDAT { dat(agenda) }
-                if let banner = agenda.banner { bannerView(banner) }
+                if assistant.showsDAT { dat(agenda) }
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-            .onChange(of: agenda.current) { if agenda.current > 0 { showsDAT = false } }
         }
     }
 
+    /// Compact: what to say when opening the main part.
     private func dat(_ agenda: MeetingAgenda) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             (Text("Doel: ").bold() + Text(agenda.goal))
-            ForEach(Array(agenda.items.enumerated()), id: \.element.id) { index, item in
-                HStack(spacing: 6) {
-                    Image(systemName: index < agenda.current ? "checkmark.circle.fill"
-                                      : index == agenda.current ? "arrow.right.circle.fill" : "circle")
-                        .foregroundStyle(index == agenda.current ? Color.accentColor : .secondary)
-                    Text("\(index + 1). \(item.title)").bold(index == agenda.current)
-                    Text("\(Int(item.minutes)) min").monospacedDigit()
-                    if item.priority == "must" {
-                        Text("must").font(.caption.bold()).foregroundStyle(.orange)
-                    }
-                }
-            }
-            (Text("Tijd: ").bold() + Text("\(Int(agenda.totalMinutes)) minuten"))
-            Text("“Wil jij nog iets toevoegen?”").italic()
-            (Text("Minimum for you: ").bold() + Text(agenda.minimum))
+            (Text("Agenda: ").bold() + Text(agenda.items.indices.map { index in
+                "\(index + 1). \(agenda.items[index].title)"
+            }.joined(separator: " · ")))
+            (Text("Tijd: ").bold() + Text("\(Int(agenda.totalMinutes)) min · ") + Text("“Wil jij nog iets toevoegen?”").italic())
+            (Text("Minimum: ").bold() + Text(agenda.minimum))
                 .font(.callout)
-                .padding(.top, 2)
+                .lineLimit(2)
         }
         .font(.body)
         .textSelection(.enabled)
-    }
-
-    private func bannerView(_ banner: MeetingAgenda.Banner) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("⏭ \(banner.title)").font(.title3.bold())
-                Spacer()
-                Button { assistant.dismissBanner() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-            }
-            ForEach(banner.options) { option in
-                (Text("\(option.label): ").bold() + Text(option.say))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .textSelection(.enabled)
-        .padding(10)
-        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
     }
 }

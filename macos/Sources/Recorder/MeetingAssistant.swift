@@ -70,6 +70,8 @@ final class MeetingAssistant: ObservableObject {
     /// The DAT, once Me started it.
     @Published private(set) var agenda: MeetingAgenda?
     @Published private(set) var draftingAgenda = false
+    /// The whole DAT shows while Me says it, and folds away once the meeting is past the first point.
+    @Published var showsDAT = true
     /// Every suggestion of the meeting, newest first; old ones stay so nothing scrolls away.
     @Published private(set) var suggestions: [Suggestion] = []
     /// Requests to Claude still running.
@@ -365,11 +367,28 @@ final class MeetingAssistant: ObservableObject {
     func moveAgenda(by step: Int) {
         guard var agenda else { return }
         agenda.move(to: agenda.current + step, now: ProcessInfo.processInfo.systemUptime)
+        setAgenda(agenda)
+    }
+
+    private func setAgenda(_ agenda: MeetingAgenda) {
+        if agenda.current > (self.agenda?.current ?? 0) { showsDAT = false }
         self.agenda = agenda
     }
 
-    func dismissBanner() {
-        agenda?.banner = nil
+    /// Option 7: the way on to the next agenda point, added to the newest suggestion.
+    private func showMoveOn(_ sentence: String) {
+        let headline = "7. ⏭ \(sentence)"
+        if let first = suggestions.first, detailContext[first.id] != nil {
+            var lines = first.text.components(separatedBy: .newlines).filter { !$0.hasPrefix("7.") }
+            lines.append(headline)
+            suggestions[0].text = lines.joined(separator: "\n")
+            suggestions[0].details[7] = nil
+            detailContext[first.id]?.headlines = suggestions[0].text
+        } else {
+            let suggestion = Suggestion(at: ProcessInfo.processInfo.systemUptime - startedAt, respondsTo: "", text: headline)
+            suggestions.insert(suggestion, at: 0)
+            detailContext[suggestion.id] = (conversationSoFar(), headline)
+        }
     }
 
     private func startAgendaLoop() {
@@ -400,13 +419,13 @@ final class MeetingAssistant: ObservableObject {
                 let now = ProcessInfo.processInfo.systemUptime
                 agenda.items += (json["add"] as? [[String: Any]] ?? []).compactMap(MeetingAgenda.item)
                     .filter { new in !agenda.items.contains { $0.title.lowercased() == new.title.lowercased() } }
-                // Claude only moves the agenda forward; going back is Me's call (←).
+                // Claude only moves the agenda one point forward at a time; going back is Me's call (←).
                 if let current = (json["current"] as? NSNumber)?.intValue, current - 1 > agenda.current {
-                    agenda.move(to: current - 1, now: now)
+                    agenda.move(to: agenda.current + 1, now: now)
                 }
-                if let banner = MeetingAgenda.banner(json["banner"]) { agenda.banner = banner }
-                self.agenda = agenda
-                Log.info("CMS agenda check: point \(agenda.current + 1)\(agenda.banner == nil ? "" : ", banner") in \(Self.seconds(now - lastCheck))")
+                setAgenda(agenda)
+                if let next = json["next"] as? String, !next.isEmpty { showMoveOn(next) }
+                Log.info("CMS agenda check: point \(agenda.current + 1) in \(Self.seconds(now - lastCheck))")
             } catch {
                 if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
                     Log.info("CMS agenda check failed: \(error)")
