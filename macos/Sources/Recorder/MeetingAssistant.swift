@@ -215,12 +215,12 @@ final class MeetingAssistant: ObservableObject {
         }
         let task = trigger == nil
             ? """
-                Me asked for help now. If someone recently asked Me something or expects a reaction, help Me \
-                respond to that; otherwise suggest what Me could say or ask next. Always give a suggestion.
+                Me asked for help now. Give the 6 options for this moment; if someone recently asked Me \
+                something or expects a reaction, option 6 is Me's answer to that.
                 """
             : """
                 Someone just finished speaking (the last line). If it is a question or request aimed at Me, or \
-                something Me should respond to, suggest what Me could say. If nothing needs a response from Me \
+                something Me should respond to, give the 6 options. If nothing needs a response from Me \
                 right now (for example because Me said it), reply with only the word NONE and nothing else, \
                 no explanation.
                 """
@@ -231,7 +231,7 @@ final class MeetingAssistant: ObservableObject {
             \(transcript)
             \(task)
 
-            Unless you reply NONE, start directly with the points: something concrete Me can say now. No remarks about the notes, \
+            Unless you reply NONE, start directly with option 1. No remarks about the notes, \
             about whether the conversation fits them, or about what kind of conversation it is.
             """
     }
@@ -256,15 +256,15 @@ final class MeetingAssistant: ObservableObject {
         a figure comes from, before the figure). Labels and analysis in the notes that are only background for Me \
         are not things to say out loud.
 
-        When Me is asked something, help Me answer it: give the content of the answer, never a counter-question \
-        instead. If the notes don't cover the topic, answer from the conversation and general knowledge. If the \
-        answer depends on something only Me knows (an opinion, an experience, a plan), give two or three angles \
-        or examples Me can pick from; never invent facts about Me.
-
-        List the points Me should mention, in the order to say them, as short bullets (keywords and facts, not a \
-        script), at most 4, readable at a glance while talking, in the language of the meeting. Write out an \
-        actual sentence only where the exact wording matters, such as a precise answer, a number, a commitment or \
-        a sensitive point.
+        Always reply with exactly 6 numbered options, one short line each, written as Me would say them, in the \
+        language of the meeting, readable at a glance while talking:
+        1-5. Questions Me could ask now that fit where the conversation is: following up on what was just said, \
+        or leading towards the next step of the plan.
+        6. A line that moves the conversation on. If Me was just asked something, Me's answer to it (reasoning \
+        first, facts from the notes where they help). Otherwise the next step of the storyline, for example a \
+        natural move from small talk to the main subject of the notes.
+        Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
+        experience), leave that part open as [...].
         """
 
     /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.
