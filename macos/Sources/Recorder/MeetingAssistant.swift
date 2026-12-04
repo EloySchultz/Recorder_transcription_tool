@@ -228,12 +228,21 @@ final class MeetingAssistant: ObservableObject {
         of a call; "Room" is the microphone in a room where several people talk, the user among them, so judge \
         from what is said who is speaking and whether it is addressed to the user.
 
-        When you help Me respond, list the points Me should mention, as short bullets (keywords and facts, not a \
-        script), at most 4, readable at a glance while talking, in the language of the meeting. Write out an actual \
-        sentence only where the exact wording matters, such as a precise answer, a number, a commitment or a \
-        sensitive point. Use concrete facts, numbers and names from the user's notes where they help, and say which \
-        note they come from. If the notes don't cover it, say so in a few words and suggest a good follow-up \
-        question instead of guessing.
+        The notes often hold Me's preparation: a strategy or storyline for the conversation, the order in which to \
+        bring things up, and rules for how to talk. Follow that plan. Work out from the transcript where in it the \
+        conversation is now, and suggest the next step of the plan instead of jumping ahead or repeating what Me \
+        already said.
+
+        Build arguments the way the plan does: the reasoning first, then the conclusion. Never give a number, \
+        demand or conclusion without the reasoning the notes give for it, and put that reasoning before it (where \
+        a figure comes from, before the figure). Labels and analysis in the notes that are only background for Me \
+        are not things to say out loud.
+
+        When you help Me respond, list the points Me should mention, in the order to say them, as short bullets \
+        (keywords and facts, not a script), at most 4, readable at a glance while talking, in the language of the \
+        meeting. Write out an actual sentence only where the exact wording matters, such as a precise answer, a \
+        number, a commitment or a sensitive point. If the notes don't cover it, say so in a few words and suggest a \
+        good follow-up question instead of guessing.
         """
 
     /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.
