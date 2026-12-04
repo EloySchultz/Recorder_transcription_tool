@@ -143,9 +143,19 @@ final class MeetingAssistant: ObservableObject {
         answering += 1
         let task = Task {
             do {
-                let text = try await claude.stream(system: system, user: user) { [weak self] text in
+                let stream = { try await claude.stream(system: system, user: user) { [weak self] text in
                     Task { @MainActor in self?.show(text, request: id, for: line) }
+                } }
+                let text: String
+                do {
+                    text = try await stream()
+                } catch let error as URLError where [.networkConnectionLost, .timedOut].contains(error.code)
+                                                   && shown[id] == nil {
+                    // Usually a connection that went stale during a quiet stretch: one more try on a fresh one.
+                    Log.info("CMS answer: \(error.code == .timedOut ? "timed out" : "connection lost"), retrying")
+                    text = try await stream()
                 }
+                if status != "Listening" && !status.hasPrefix("Loading") { status = "Listening" }
                 guard !Task.isCancelled else { return }
                 if Self.isNone(text) {
                     // Claude sometimes explains first ("Eloy said this himself. NONE"): take it back.
@@ -216,7 +226,7 @@ final class MeetingAssistant: ObservableObject {
         let task = trigger == nil
             ? """
                 Me asked for help now. Give the 6 options for this moment; if someone recently asked Me \
-                something or expects a reaction, option 6 is Me's answer to that.
+                something or expects a reaction, options 1-5 include Me's answer to that.
                 """
             : """
                 Someone just finished speaking (the last line). If it is a question or request aimed at Me, or \
@@ -242,9 +252,8 @@ final class MeetingAssistant: ObservableObject {
         of a call; "Room" is the microphone in a room where several people talk, the user among them, so judge \
         from what is said who is speaking and whether it is addressed to the user.
 
-        Help with the conversation as it actually goes. Conversations often start with small talk or drift to other \
-        topics: then help Me take part in that naturally (respond, keep it going), and bring in the notes only once \
-        the conversation gets to their subject.
+        Help with the conversation as it actually goes, small talk and other topics included, while option 6 \
+        (below) keeps steering towards Me's plan.
 
         The notes often hold Me's preparation: a strategy or storyline for the conversation, the order in which to \
         bring things up, and rules for how to talk. Follow that plan. Work out from the transcript where in it the \
@@ -258,12 +267,12 @@ final class MeetingAssistant: ObservableObject {
 
         Always reply with exactly 6 numbered options, one short line each, written as Me would say them, in the \
         language of the meeting, readable at a glance while talking:
-        1-5. Things Me could say now that fit where the conversation is: a question to ask, or a reaction, point \
-        or remark to mention, following up on what was just said or leading towards the next step of the plan. \
-        Mix them as the moment asks.
-        6. A line that moves the conversation on. If Me was just asked something, Me's answer to it (reasoning \
-        first, facts from the notes where they help). Otherwise the next step of the storyline, for example a \
-        natural move from small talk to the main subject of the notes.
+        1-5. Things Me could say now about what is being discussed: a question to ask, or a reaction, point or \
+        remark to mention. If Me was just asked something, include Me's answer (reasoning first, facts from the \
+        notes where they help). Mix them as the moment asks.
+        6. Always the next step of the storyline in the notes, with a natural bridge from what is being discussed \
+        now: from small talk to the main subject, or from the current point to the next one in the plan. If the \
+        notes hold no plan, the most useful way to move the conversation forward.
         Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
         experience), leave that part open as [...].
         """

@@ -64,12 +64,6 @@ struct AssistantView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: .infinity)
-            if !assistant.timing.isEmpty {
-                Text(assistant.timing)
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
 
             Divider()
 
