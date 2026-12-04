@@ -104,6 +104,7 @@ struct AssistantView: View {
 
 struct SuggestionView: View {
     let suggestion: MeetingAssistant.Suggestion
+    @State private var expanded: Set<Int> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -111,9 +112,38 @@ struct SuggestionView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-            Text(Self.markdown(suggestion.text))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            let options = suggestion.options
+            if options.isEmpty {
+                Text(Self.markdown(suggestion.text))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Short headlines; click one for the points behind it.
+            ForEach(options) { option in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: expanded.contains(option.id) ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .opacity(option.points.isEmpty ? 0 : 1)
+                        (Text("\(option.id). ").bold() + Text(Self.markdown(option.headline)))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if expanded.contains(option.id) { expanded.remove(option.id) } else { expanded.insert(option.id) }
+                    }
+                    if expanded.contains(option.id) {
+                        ForEach(Array(option.points.enumerated()), id: \.offset) { _, point in
+                            Text("• ") + Text(Self.markdown(point))
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(.leading, 18)
+                    }
+                }
+            }
             if !suggestion.timing.isEmpty {
                 Text(suggestion.timing)
                     .font(.caption2)
@@ -128,7 +158,7 @@ struct SuggestionView: View {
         return suggestion.respondsTo.isEmpty ? "\(time) · Help me now" : "\(time) · “\(suggestion.respondsTo)”"
     }
 
-    /// Claude writes bullets with **bold**; show the emphasis, keep the line breaks.
+    /// Claude writes **bold**; show the emphasis, keep the line breaks.
     private static func markdown(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)

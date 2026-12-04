@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// CMS (live meeting assist): transcribes each turn as soon as the speaker pauses and, when the other side
 /// has spoken, asks Claude what you could say, using the meeting so far and the notes in a chosen folder.
@@ -18,6 +19,40 @@ final class MeetingAssistant: ObservableObject {
         let respondsTo: String
         var text: String
         var timing = ""
+
+        struct Option: Identifiable {
+            let id: Int
+            var headline: String
+            var points: [String] = []
+        }
+
+        /// The numbered options with their points, read from Claude's reply (also while it is still coming in):
+        /// first the six headlines, then after a DETAILS line a number per option followed by its "- " points.
+        var options: [Option] {
+            var options: [Option] = []
+            var current: Int?
+            var inDetails = false
+            for raw in text.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.uppercased().hasPrefix("DETAILS") {
+                    inDetails = true
+                    current = nil
+                } else if let match = line.firstMatch(of: #/^\*{0,2}(\d)(?:[.):]\*{0,2}\s*(.*)|\*{0,2})$/#), let number = Int(match.1) {
+                    let rest = String(match.2 ?? "").trimmingCharacters(in: .whitespaces)
+                    if let index = options.firstIndex(where: { $0.id == number }) {
+                        current = index
+                        // A headline repeated in the details is not a point.
+                        if !inDetails && !rest.isEmpty { options[index].headline = rest }
+                    } else if !inDetails {
+                        options.append(Option(id: number, headline: rest))
+                        current = options.count - 1
+                    }
+                } else if let match = line.firstMatch(of: #/^[-•*]\s+(.+)$/#), let current {
+                    options[current].points.append(String(match.1))
+                }
+            }
+            return options
+        }
     }
 
     @Published private(set) var lines: [Line] = []
@@ -243,7 +278,7 @@ final class MeetingAssistant: ObservableObject {
             \(transcript)
             \(task)
 
-            Unless you reply NONE, start directly with option 1. No remarks about the notes, \
+            Unless you reply NONE, start directly with headline 1. No remarks about the notes, \
             about whether the conversation fits them, or about what kind of conversation it is.
             """
     }
@@ -267,8 +302,8 @@ final class MeetingAssistant: ObservableObject {
         a figure comes from, before the figure). Labels and analysis in the notes that are only background for Me \
         are not things to say out loud.
 
-        Always reply with exactly 6 numbered options, one short line each, written as Me would say them, in the \
-        language of the meeting, readable at a glance while talking:
+        Always reply with exactly 6 numbered options in the language of the meeting, readable at a glance while \
+        talking. First the 6 headlines, each at most about 8 words: the gist of what Me says, not a full sentence.
         1-5. Things Me could say now about what is being discussed: a question to ask, or a reaction, point or \
         remark to mention. If Me was just asked something, include Me's answer (reasoning first, facts from the \
         notes where they help). Mix them as the moment asks.
@@ -276,18 +311,35 @@ final class MeetingAssistant: ObservableObject {
         natural bridge from what is being discussed now: from small talk to the main subject, or from the current \
         point to the next one in the plan. If the notes hold no plan, the most useful way to move the conversation \
         forward.
+        Then a line DETAILS, and for each option its number on a line of its own followed by 2-3 short "- " \
+        points that make it concrete: the reasoning or facts to mention in order, or a sentence Me can say as it \
+        stands. Keep each point short.
         Never invent facts about Me: where an answer depends on something only Me knows (an opinion, an \
         experience), leave that part open as [...].
+
+        If the notes hold conversation techniques (for example listening, summarising and asking further, \
+        SPIN questions, handling objections, a commitment check), use the one that fits the moment in the \
+        options, and name it briefly in that option's points.
+
+        Format:
+        1. headline
+        ...
+        6. headline
+        DETAILS
+        1
+        - point
+        - point
+        ...
         """
 
-    /// All Markdown and text files in the folder (and below), newest first, up to ~100k tokens.
+    /// All Markdown, text and PDF files in the folder (and below), newest first, up to ~100k tokens.
     nonisolated static func loadNotes(from folder: URL) -> String {
         let limit = 400_000
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
         guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys,
                                                           options: [.skipsHiddenFiles]) else { return "" }
         let notes = files.compactMap { $0 as? URL }
-            .filter { ["md", "markdown", "txt"].contains($0.pathExtension.lowercased()) }
+            .filter { ["md", "markdown", "txt", "pdf"].contains($0.pathExtension.lowercased()) }
             .sorted {
                 let first = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let second = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -296,7 +348,10 @@ final class MeetingAssistant: ObservableObject {
         var text = ""
         var used = 0
         for file in notes {
-            guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let content = file.pathExtension.lowercased() == "pdf"
+                ? PDFDocument(url: file)?.string
+                : try? String(contentsOf: file, encoding: .utf8)
+            guard let content, !content.isEmpty else { continue }
             let path = file.path.replacingOccurrences(of: folder.path + "/", with: "")
             let entry = "<note path=\"\(path)\">\n\(content)\n</note>\n\n"
             if text.count + entry.count > limit { break }
