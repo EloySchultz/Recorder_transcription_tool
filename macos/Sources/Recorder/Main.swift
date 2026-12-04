@@ -7,9 +7,10 @@ import Foundation
 ///                                                         apart the voices on the microphone
 ///   Recorder --capture <seconds> <folder>                 record both tracks without the UI (for testing)
 ///   Recorder --cleanup <meetings folder>                  move audio older than 14 days to the Trash
-///   Recorder --live-test <audio file> [notes folder] [auto|nl|en]
+///   Recorder --live-test <audio file> [notes folder] [--fast] [auto|nl|en]
 ///                                                         play a file through live assist at real speed as
-///                                                         "Others" and print what it hears and suggests
+///                                                         "Others" and print what it hears and suggests;
+///                                                         --fast feeds it as fast as it can (timings are off)
 @main
 enum Main {
     // Synchronous on purpose: running the app's run loop inside an async main would block
@@ -33,7 +34,9 @@ enum Main {
         case "--live-test" where arguments.count >= 2:
             let notes = arguments[safe: 2].map { URL(fileURLWithPath: $0) }
             let language = TranscriptLanguage(rawValue: arguments.last ?? "") ?? .auto
-            runCommand { try await liveTest(audio: URL(fileURLWithPath: arguments[1]), notes: notes, language: language) }
+            let fast = arguments.contains("--fast")
+            runCommand { try await liveTest(audio: URL(fileURLWithPath: arguments[1]), notes: notes, language: language,
+                                            fast: fast) }
         default:
             MainActor.assumeIsolated { RecorderApp.main() }
         }
@@ -81,7 +84,7 @@ enum Main {
     }
 
     @MainActor
-    private static func liveTest(audio: URL, notes: URL?, language: TranscriptLanguage) async throws {
+    private static func liveTest(audio: URL, notes: URL?, language: TranscriptLanguage, fast: Bool) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("recorder-live-test")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let notesFolder = notes.flatMap { $0.hasDirectoryPath ? $0 : nil }
@@ -126,12 +129,17 @@ enum Main {
                 sink(samples, buffer.stride, Int(buffer.frameLength), format.sampleRate)
             }
             next += 0.1
-            try await Task.sleep(for: .seconds(max(0, next - ProcessInfo.processInfo.systemUptime)))
+            if !fast { try await Task.sleep(for: .seconds(max(0, next - ProcessInfo.processInfo.systemUptime))) }
         }
         // Trailing quiet, so the last turn ends.
         let silence = [Float](repeating: 0, count: Int(format.sampleRate) * 2)
         silence.withUnsafeBufferPointer { sink($0.baseAddress!, 1, silence.count, format.sampleRate) }
-        try await Task.sleep(for: .seconds(12))
+        // Wait until nothing new has been heard (or answered) for a while.
+        var lastCount = -1
+        repeat {
+            lastCount = assistant.lines.count + assistant.suggestions.count
+            try await Task.sleep(for: .seconds(fast ? 8 : 12))
+        } while assistant.lines.count + assistant.suggestions.count != lastCount || assistant.isAnswering
         poll.cancel()
         assistant.stop()
     }

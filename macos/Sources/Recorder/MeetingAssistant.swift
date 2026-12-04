@@ -115,7 +115,7 @@ final class MeetingAssistant: ObservableObject {
     }
 
     private func heard(_ turn: SpeechTurn, speaker: String) async {
-        let text = await transcriber.transcribe(turn.audio, language: language)
+        let text = await transcriber.transcribe(turn.audio, context: turn.context, language: language)
         let heardAt = ProcessInfo.processInfo.systemUptime
         guard !text.isEmpty else {
             Log.info("CMS dropped \(speaker) turn (\(Self.seconds(turn.duration)) of audio): no speech recognised")

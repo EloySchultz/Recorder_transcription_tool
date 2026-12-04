@@ -47,6 +47,8 @@ final class Resampler {
 /// One stretch of speech from one source, cut where the speaker paused.
 struct SpeechTurn: Sendable {
     let audio: [Float]
+    /// The few seconds before the turn: short replies ("Prima", "Nee") are much easier to hear in context.
+    let context: [Float]
     /// Uptime (ProcessInfo.systemUptime) of the last speech in the turn.
     let speechEndedAt: TimeInterval
     /// False when the turn was cut because it got too long: the speaker is still talking.
@@ -62,6 +64,7 @@ final class TurnDetector: @unchecked Sendable {
     static let pauseLength = 0.7
     static let maxTurnLength = 25.0  // Whisper reads 30 s at a time
     static let minSpeech = 0.4
+    static let contextLength = 6.0
 
     private let queue: DispatchQueue
     private let onTurn: @Sendable (SpeechTurn) -> Void
@@ -69,6 +72,9 @@ final class TurnDetector: @unchecked Sendable {
     private var resamplerRate = 0.0
     private var pending: [Float] = []
     private var preRoll: [Float] = []
+    /// The last few seconds of everything, for the next turn's context.
+    private var history: [Float] = []
+    private var context: [Float] = []
     private var turn: [Float] = []
     private var inTurn = false
     private var loudFrames = 0
@@ -112,6 +118,9 @@ final class TurnDetector: @unchecked Sendable {
         noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor + (rms - noiseFloor) * 0.003
 
         let framesPerSecond = Double(WhisperKit.sampleRate) / Double(Self.frameLength)
+        history += frame
+        let historyLength = Int(Self.contextLength * Double(WhisperKit.sampleRate)) + WhisperKit.sampleRate
+        if history.count > historyLength { history.removeFirst(history.count - historyLength) }
         if !inTurn {
             preRoll += frame
             if preRoll.count > WhisperKit.sampleRate * 3 / 10 { preRoll.removeFirst(preRoll.count - WhisperKit.sampleRate * 3 / 10) }
@@ -120,6 +129,8 @@ final class TurnDetector: @unchecked Sendable {
             if loudFrames >= 3 {
                 inTurn = true
                 turn = preRoll
+                context = Array(history.dropLast(preRoll.count)
+                    .suffix(Int(Self.contextLength * Double(WhisperKit.sampleRate))))
                 speechFrames = loudFrames
                 quietFrames = 0
             }
@@ -146,10 +157,11 @@ final class TurnDetector: @unchecked Sendable {
         let keep = max(0, quietFrames - Int(0.2 * framesPerSecond)) * Self.frameLength
         let audio = Array(turn.dropLast(min(keep, turn.count)))
         if Double(speechFrames) / framesPerSecond >= Self.minSpeech {
-            onTurn(SpeechTurn(audio: audio, speechEndedAt: speechEndedAt, speakerPaused: paused))
+            onTurn(SpeechTurn(audio: audio, context: context, speechEndedAt: speechEndedAt, speakerPaused: paused))
         }
         inTurn = false
         turn = []
+        context = []
         preRoll = []
         loudFrames = 0
         speechFrames = 0

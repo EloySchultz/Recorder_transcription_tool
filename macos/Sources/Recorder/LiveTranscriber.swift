@@ -22,18 +22,24 @@ actor LiveTranscriber {
     }
 
     /// The text of one turn, or "" when Whisper heard no real speech. Turns are transcribed in arrival order.
-    func transcribe(_ audio: [Float], language: TranscriptLanguage) async -> String {
+    /// `context` is the audio just before the turn: Whisper hears it too, but only the turn's words are kept.
+    func transcribe(_ audio: [Float], context: [Float] = [], language: TranscriptLanguage) async -> String {
         let previous = tail
         let job = Task { () -> String in
             await previous?.value
-            return await self.run(audio, language: language)
+            let text = await self.run(audio, context: context, language: language)
+            // Whisper sometimes times the words wrong and they all land in the context; then try the turn alone.
+            guard text.isEmpty, !context.isEmpty else { return text }
+            return await self.run(audio, context: [], language: language)
         }
         tail = Task { _ = await job.value }
         return await job.value
     }
 
-    private func run(_ audio: [Float], language: TranscriptLanguage) async -> String {
-        let audio = Self.normalized(audio)
+    private func run(_ turn: [Float], context: [Float], language: TranscriptLanguage) async -> String {
+        let audio = Self.normalized(context + turn, levelOf: turn)
+        // Words that start before this point belong to the context (a little slack for word timing).
+        let turnStart = Float(context.count) / Float(WhisperKit.sampleRate) - 0.15
         do {
             try await prepare()
             guard let whisper else { return "" }
@@ -59,7 +65,12 @@ actor LiveTranscriber {
             }
             return segments
                 .filter { Transcriber.isSpeech($0, audioDuration: duration) }
-                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map { segment in
+                    guard let words = segment.words else { return segment.start >= turnStart ? segment.text : "" }
+                    return words.filter { $0.start >= turnStart }.map(\.word).joined()
+                }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
                 .joined(separator: " ")
         } catch {
             Log.info("Live transcription failed: \(error)")
@@ -74,19 +85,20 @@ actor LiveTranscriber {
         return segments.reduce(0) { $0 + $1.avgLogprob } / Float(segments.count)
     }
 
-    /// Whisper takes very soft speech (someone across the room) for silence or mishears it, so raise each turn
+    /// Whisper takes very soft speech (someone across the room) for silence or mishears it, so raise the turn
     /// to a normal level: peak at 0.5, at most 30 times louder so pure noise isn't blown up.
-    private static func normalized(_ audio: [Float]) -> [Float] {
-        let peak = audio.reduce(0) { max($0, abs($1)) }
+    private static func normalized(_ audio: [Float], levelOf turn: [Float]) -> [Float] {
+        let peak = turn.reduce(0) { max($0, abs($1)) }
         guard peak > 0 else { return audio }
         let gain = min(30, 0.5 / peak)
-        return gain > 1 ? audio.map { $0 * gain } : audio
+        return gain > 1 ? audio.map { min(1, max(-1, $0 * gain)) } : audio
     }
 
     private func options(_ language: TranscriptLanguage) -> DecodingOptions {
         DecodingOptions(task: .transcribe,
                         language: language == .auto ? nil : language.rawValue,
                         detectLanguage: language == .auto,
-                        skipSpecialTokens: true)
+                        skipSpecialTokens: true,
+                        wordTimestamps: true)
     }
 }
