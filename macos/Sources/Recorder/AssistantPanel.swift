@@ -74,10 +74,14 @@ struct AssistantView: View {
                     transcript.frame(height: 140)
                 }
             }
-            Text(assistant.status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            HStack(alignment: .firstTextBaseline) {
+                Text(assistant.status)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                ContextMeter(use: assistant.contextUse)
+            }
+            .font(.caption)
         }
         .padding(12)
         .frame(minWidth: 300, minHeight: 300)
@@ -283,5 +287,45 @@ struct AgendaView: View {
         }
         .font(.body)
         .textSelection(.enabled)
+    }
+}
+
+/// How much of the notes fit in the prompt (of the 400k characters set aside for them), and how full the
+/// model's context was on the last request.
+struct ContextMeter: View {
+    let use: MeetingAssistant.ContextUse
+
+    var body: some View {
+        let notes = Double(use.notesCharacters) / Double(MeetingAssistant.notesLimit)
+        let context = Double(use.lastRequestTokens) / Double(MeetingAssistant.contextWindow)
+        let filesLeftOut = use.notesFilesFound - use.notesFiles
+        HStack(spacing: 10) {
+            if use.notesFilesFound > 0 {
+                Label("Notes \(Self.percent(notes))" + (filesLeftOut > 0 ? " · \(filesLeftOut) files left out" : ""),
+                      systemImage: "doc.text")
+                    .foregroundStyle(filesLeftOut > 0 || notes > 0.9 ? .orange : .secondary)
+                    .help("""
+                        \(use.notesFiles) of \(use.notesFilesFound) notes files, \(Self.thousands(use.notesCharacters)) of \
+                        \(Self.thousands(MeetingAssistant.notesLimit)) characters set aside for notes
+                        """)
+            }
+            if use.lastRequestTokens > 0 {
+                Label("Context \(Self.percent(context))", systemImage: "gauge.with.dots.needle.33percent")
+                    .foregroundStyle(context > 0.8 ? .orange : .secondary)
+                    .help("""
+                        Last request: \(Self.thousands(use.lastRequestTokens)) of \
+                        \(Self.thousands(MeetingAssistant.contextWindow)) tokens the model can read
+                        """)
+            }
+        }
+        .monospacedDigit()
+    }
+
+    private static func percent(_ fraction: Double) -> String {
+        fraction > 0 && fraction < 0.01 ? "<1%" : "\(Int((fraction * 100).rounded()))%"
+    }
+
+    private static func thousands(_ value: Int) -> String {
+        value >= 1000 ? "\(value / 1000)k" : "\(value)"
     }
 }

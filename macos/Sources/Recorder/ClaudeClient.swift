@@ -46,13 +46,24 @@ struct ClaudeClient: Sendable {
         var cached = false
     }
 
-    /// Streams the answer and returns its full text; `onText` gets the text so far each time more arrives.
+    /// Streams the answer and returns its full text; `onText` gets the text so far each time more arrives,
+    /// `onContext` the size of the prompt in tokens (cached part included).
     @discardableResult
-    func stream(system: [SystemBlock], user: String, onText: @Sendable (String) -> Void) async throws -> String {
+    func stream(system: [SystemBlock], user: String, onText: @Sendable (String) -> Void,
+                onContext: @Sendable (Int) -> Void = { _ in }) async throws -> String {
         var request = try makeRequest(body(system: system, user: user, maxTokens: 8000, stream: true))
         request.timeoutInterval = 60
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var (bytes, response) = try await URLSession.shared.bytes(for: request)
+        var status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        Self.logRateLimits(response, status: status)
+        if status == 429 || status == 529 {
+            // Rate limit or overloaded: wait as long as asked (at most a few seconds, Me is in a meeting) and
+            // try once more.
+            let wait = min(5, Double((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after") ?? "") ?? 1)
+            try await Task.sleep(for: .seconds(wait))
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        }
         guard status == 200 else {
             var body = ""
             for try await line in bytes.lines { body += line }
@@ -65,6 +76,11 @@ struct ClaudeClient: Sendable {
                   let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any]
             else { continue }
             switch event["type"] as? String {
+            case "message_start":
+                if let usage = (event["message"] as? [String: Any])?["usage"] as? [String: Any] {
+                    onContext(["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                        .reduce(0) { $0 + ((usage[$1] as? Int) ?? 0) })
+                }
             case "content_block_delta":
                 if let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
                    let piece = delta["text"] as? String {
@@ -82,6 +98,19 @@ struct ClaudeClient: Sendable {
             }
         }
         return text
+    }
+
+    nonisolated(unsafe) private static var loggedRateLimits = false
+
+    /// The rate limits once per launch, and every time one is hit, to see how much room live assist has.
+    private static func logRateLimits(_ response: URLResponse, status: Int) {
+        guard let response = response as? HTTPURLResponse, status == 429 || !loggedRateLimits else { return }
+        loggedRateLimits = true
+        let limits = response.allHeaderFields.compactMap { key, value -> String? in
+            let name = "\(key)".lowercased()
+            return name.contains("ratelimit") || name == "retry-after" ? "\(name)=\(value)" : nil
+        }.sorted()
+        Log.info("CMS rate limits\(status == 429 ? " HIT" : ""): \(limits.isEmpty ? "none reported" : limits.joined(separator: ", "))")
     }
 
     /// Writes the fixed part of the prompt (the notes) to the prompt cache, so the first real answer

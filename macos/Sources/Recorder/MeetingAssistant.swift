@@ -70,6 +70,17 @@ final class MeetingAssistant: ObservableObject {
     /// The DAT, once Me started it.
     @Published private(set) var agenda: MeetingAgenda?
     @Published private(set) var draftingAgenda = false
+    /// How much of the notes made it into the prompt, and how full the model's context was on the last request.
+    struct ContextUse {
+        var notesCharacters = 0
+        var notesFiles = 0
+        var notesFilesFound = 0
+        var lastRequestTokens = 0
+    }
+    @Published private(set) var contextUse = ContextUse()
+    nonisolated static let notesLimit = 400_000
+    /// Sonnet 4.6, Opus and Fable read up to 1M tokens.
+    static let contextWindow = 1_000_000
     /// The whole DAT shows while Me says it, and folds away once the meeting is past the first point.
     @Published var showsDAT = true
     /// Every suggestion of the meeting, newest first; old ones stay so nothing scrolls away.
@@ -143,7 +154,13 @@ final class MeetingAssistant: ObservableObject {
 
     private func start(notesFolder: URL?) async {
         var notes = ""
-        if let notesFolder { notes = await Task.detached { Self.loadNotes(from: notesFolder) }.value }
+        if let notesFolder {
+            let loaded = await Task.detached { Self.loadNotes(from: notesFolder) }.value
+            notes = loaded.text
+            contextUse.notesCharacters = loaded.text.count
+            contextUse.notesFiles = loaded.used
+            contextUse.notesFilesFound = loaded.found
+        }
         system = [ClaudeClient.SystemBlock(text: Self.instructions, cached: notes.isEmpty)]
         if !notes.isEmpty {
             system.append(ClaudeClient.SystemBlock(text: """
@@ -160,6 +177,7 @@ final class MeetingAssistant: ObservableObject {
                 do {
                     let started = ProcessInfo.processInfo.systemUptime
                     let tokens = try await claude.prewarm(system: system)
+                    contextUse.lastRequestTokens = tokens
                     Log.info("CMS prompt cache warmed: \(tokens) tokens in \(Self.seconds(ProcessInfo.processInfo.systemUptime - started))")
                 } catch {
                     Log.info("CMS prewarm failed: \(error)")
@@ -239,8 +257,8 @@ final class MeetingAssistant: ObservableObject {
         answering += 1
         let task = Task {
             do {
-                let stream = { try await claude.stream(system: system, user: user) { [weak self] text in
-                    Task { @MainActor in self?.show(text, request: id, for: line) }
+                let stream = { try await self.ask(claude, system: system, user: user) { text in
+                    Task { @MainActor in self.show(text, request: id, for: line, conversation: conversation) }
                 } }
                 let text: String
                 do {
@@ -258,12 +276,10 @@ final class MeetingAssistant: ObservableObject {
                     if let suggestion = shown[id]?.suggestion { suggestions.removeAll { $0.id == suggestion } }
                     shown[id] = nil
                 } else {
-                    show(text, request: id, for: line)
+                    show(text, request: id, for: line, conversation: conversation)
                     if let suggestion = shown[id]?.suggestion {
                         detailContext[suggestion] = (conversation, text)
-                        for option in wantedPoints.removeValue(forKey: suggestion) ?? [] {
-                            loadPoints(option: option, of: suggestion)
-                        }
+                        loadWantedPoints(of: suggestion)
                     }
                 }
                 let done = ProcessInfo.processInfo.systemUptime
@@ -290,18 +306,27 @@ final class MeetingAssistant: ObservableObject {
     }
 
     /// The points behind one option, asked for when Me opens it; each option is asked once.
+    /// Me's click goes first: it doesn't wait for the other headlines, only for this option's own line.
     func loadPoints(option: Int, of suggestion: UUID) {
-        guard let context = detailContext[suggestion] else {
-            wantedPoints[suggestion, default: []].insert(option)
-            return
-        }
-        guard let claude, let index = suggestions.firstIndex(where: { $0.id == suggestion }),
+        guard let claude, let context = detailContext[suggestion],
+              let index = suggestions.firstIndex(where: { $0.id == suggestion }),
               suggestions[index].details[option] == nil, !suggestions[index].detailsPending.contains(option) else { return }
+        var headlines = context.headlines
+        if headlines.isEmpty {
+            // Still coming in: the option's line is complete once the next line has started.
+            let text = suggestions[index].text
+            guard let line = text.range(of: #"(?m)^\*{0,2}"# + "\(option)" + #"[.):]"#, options: .regularExpression),
+                  text[line.upperBound...].contains("\n") else {
+                wantedPoints[suggestion, default: []].insert(option)
+                return
+            }
+            headlines = String(text[..<text[line.upperBound...].firstIndex(of: "\n")!])
+        }
         suggestions[index].detailsPending.insert(option)
         let user = """
             \(context.conversation)
             You gave Me these options for this moment:
-            \(context.headlines)
+            \(headlines)
 
             Now write the points behind option \(option) only: 2-3 lines starting with "- ", each a full sentence \
             Me can say as it stands, giving the reasoning or facts to mention in order (reasoning before \
@@ -313,7 +338,7 @@ final class MeetingAssistant: ObservableObject {
         let key = UUID()
         detailTasks[key] = Task {
             do {
-                _ = try await claude.stream(system: system, user: user) { text in
+                _ = try await ask(claude, system: system, user: user) { text in
                     Task { @MainActor in self.setDetails(text, option: option, of: suggestion) }
                 }
                 Log.info("CMS points for option \(option): \(Self.seconds(ProcessInfo.processInfo.systemUptime - started))")
@@ -324,6 +349,20 @@ final class MeetingAssistant: ObservableObject {
                 suggestions[index].detailsPending.remove(option)
             }
             detailTasks[key] = nil
+        }
+    }
+
+    private func loadWantedPoints(of suggestion: UUID) {
+        for option in wantedPoints.removeValue(forKey: suggestion) ?? [] {
+            loadPoints(option: option, of: suggestion)
+        }
+    }
+
+    /// Every request goes through here, to keep the context meter current.
+    private func ask(_ claude: ClaudeClient, system: [ClaudeClient.SystemBlock], user: String,
+                     onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> String {
+        try await claude.stream(system: system, user: user, onText: onText) { tokens in
+            Task { @MainActor in self.contextUse.lastRequestTokens = tokens }
         }
     }
 
@@ -344,7 +383,7 @@ final class MeetingAssistant: ObservableObject {
         Task {
             defer { draftingAgenda = false }
             do {
-                let text = try await claude.stream(system: system, user: user) { _ in }
+                let text = try await ask(claude, system: system, user: user)
                 guard let json = MeetingAgenda.json(text),
                       let agenda = MeetingAgenda(draft: json, now: ProcessInfo.processInfo.systemUptime) else {
                     Log.info("CMS DAT draft unreadable: \(text.prefix(300))")
@@ -378,7 +417,7 @@ final class MeetingAssistant: ObservableObject {
     /// Option 7: the way on to the next agenda point, added to the newest suggestion.
     private func showMoveOn(_ sentence: String) {
         let headline = "7. ⏭ \(sentence)"
-        if let first = suggestions.first, detailContext[first.id] != nil {
+        if let first = suggestions.first, detailContext[first.id]?.headlines.isEmpty == false {
             var lines = first.text.components(separatedBy: .newlines).filter { !$0.hasPrefix("7.") }
             lines.append(headline)
             suggestions[0].text = lines.joined(separator: "\n")
@@ -414,7 +453,7 @@ final class MeetingAssistant: ObservableObject {
         agendaCheck = Task {
             defer { agendaCheck = nil }
             do {
-                let text = try await claude.stream(system: system, user: user) { _ in }
+                let text = try await ask(claude, system: system, user: user)
                 guard !Task.isCancelled, let json = MeetingAgenda.json(text), var agenda = self.agenda else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 agenda.items += (json["add"] as? [[String: Any]] ?? []).compactMap(MeetingAgenda.item)
@@ -448,17 +487,21 @@ final class MeetingAssistant: ObservableObject {
     }
 
     /// Shows the answer streamed so far: the first words add a suggestion on top, later ones update it.
-    private func show(_ text: String, request: UUID, for line: Line?) {
+    private func show(_ text: String, request: UUID, for line: Line?, conversation: String) {
         guard running[request] != nil else { return }
         // "NONE" means nothing needs a response: add nothing.
         if "NONE".hasPrefix(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
         if let suggestion = shown[request]?.suggestion {
             if let index = suggestions.firstIndex(where: { $0.id == suggestion }) { suggestions[index].text = text }
+            // An option Me opened while it was still coming in can be asked for once its line is complete.
+            loadWantedPoints(of: suggestion)
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
         let suggestion = Suggestion(at: now - startedAt, respondsTo: line?.text ?? "", text: text)
         suggestions.insert(suggestion, at: 0)
+        // Headlines empty: still coming in (see loadPoints).
+        detailContext[suggestion.id] = (conversation, "")
         shown[request] = (suggestion.id, now)
         if waiting?.id == request { waiting = nil }
     }
@@ -492,8 +535,20 @@ final class MeetingAssistant: ObservableObject {
                 no explanation.
                 """
         let agenda = agenda.map { "\n\($0.summary(now: ProcessInfo.processInfo.systemUptime))\n\(MeetingAgenda.suggestionRules)\n" } ?? ""
+        // The last few sets of options, so new ones bring something new.
+        let earlier = suggestions.prefix(3).map { suggestion in
+            "[\(TranscriptWriter.timestamp(Float(suggestion.at)))]\n" + suggestion.options.map { "\($0.id). \($0.headline)" }.joined(separator: "\n")
+        }
+        let given = earlier.isEmpty ? "" : """
+
+            Options you already gave Me (newest first). Don't repeat them or say the same in other words: bring \
+            new angles, facts and questions, and leave out points Me has already made in the transcript. Only \
+            repeat one when the conversation clearly comes back to it.
+            \(earlier.joined(separator: "\n\n"))
+
+            """
         return """
-            \(conversation)\(agenda)
+            \(conversation)\(agenda)\(given)
             \(task)
 
             Unless you reply NONE, reply with only the 6 numbered headlines. No remarks about the notes, \
@@ -540,11 +595,11 @@ final class MeetingAssistant: ObservableObject {
         """
 
     /// All Markdown, text and PDF files in the folder (and below), newest first, up to ~100k tokens.
-    nonisolated static func loadNotes(from folder: URL) -> String {
-        let limit = 400_000
+    nonisolated static func loadNotes(from folder: URL) -> (text: String, used: Int, found: Int) {
+        let limit = notesLimit
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
         guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys,
-                                                          options: [.skipsHiddenFiles]) else { return "" }
+                                                          options: [.skipsHiddenFiles]) else { return ("", 0, 0) }
         let notes = files.compactMap { $0 as? URL }
             .filter { ["md", "markdown", "txt", "pdf"].contains($0.pathExtension.lowercased()) }
             .sorted {
@@ -561,12 +616,13 @@ final class MeetingAssistant: ObservableObject {
             guard let content, !content.isEmpty else { continue }
             let path = file.path.replacingOccurrences(of: folder.path + "/", with: "")
             let entry = "<note path=\"\(path)\">\n\(content)\n</note>\n\n"
-            if text.count + entry.count > limit { break }
+            // A file that doesn't fit is left out; smaller (older) ones may still fit.
+            if text.count + entry.count > limit { continue }
             text += entry
             used += 1
         }
         Log.info("CMS loaded \(used) of \(notes.count) notes (\(text.count) characters) from \(folder.lastPathComponent)")
-        return text
+        return (text, used, notes.count)
     }
 
     private func writeTranscript() {
