@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import SoundAnalysis
 import WhisperKit
 
 /// Receives samples while they are recorded: the first channel, `stride` floats apart, at `sampleRate`.
@@ -59,12 +60,16 @@ struct SpeechTurn: Sendable {
 
 /// Splits one live source into turns by loudness: a turn ends after `pauseLength` of quiet.
 /// Short pauses are what make live help fast; Whisper does the real speech/no-speech judgement.
+/// macOS's sound classifier tells which stretches are not speech, so the background noise level is learned
+/// from real noise only (not from someone talking), and it catches speech the loudness misses.
 final class TurnDetector: @unchecked Sendable {
     static let frameLength = WhisperKit.sampleRate * 30 / 1000  // 30 ms
     static let pauseLength = 0.7
     static let maxTurnLength = 25.0  // Whisper reads 30 s at a time
     static let minSpeech = 0.4
     static let contextLength = 6.0
+    /// Speech without any turn for this long is sent anyway (see `classified`).
+    static let safetyNetLength = 8.0
 
     private let queue: DispatchQueue
     private let onTurn: @Sendable (SpeechTurn) -> Void
@@ -83,10 +88,38 @@ final class TurnDetector: @unchecked Sendable {
     private var noiseFloor: Float = 0.0003
     /// Last sample of the previous frame, for the high-pass filter.
     private var lastSample: Float = 0
+    /// Samples (16 kHz) seen so far, and where the last turn was going on.
+    private var position = 0
+    private var lastTurnAt = 0
+    /// Loudness of recent frames by position, to learn the noise level from what the classifier calls noise.
+    private var recentLoudness: [(position: Int, rms: Float)] = []
+    private var classifier: SNAudioStreamAnalyzer?
+    private let classifierFormat = AVAudioFormat(standardFormatWithSampleRate: Double(WhisperKit.sampleRate), channels: 1)!
+    private var classifierObserver: SpeechObserver?
+    private var classified = 0
+    private var speechSinceTurn = 0.0
 
     init(label: String, onTurn: @escaping @Sendable (SpeechTurn) -> Void) {
         queue = DispatchQueue(label: "Recorder.Turns.\(label)", qos: .userInitiated)
         self.onTurn = onTurn
+        setUpClassifier()
+    }
+
+    private func setUpClassifier() {
+        guard let request = try? SNClassifySoundRequest(classifierIdentifier: .version1) else { return }
+        request.windowDuration = CMTime(seconds: 1, preferredTimescale: CMTimeScale(WhisperKit.sampleRate))
+        request.overlapFactor = 0.5
+        let analyzer = SNAudioStreamAnalyzer(format: classifierFormat)
+        let observer = SpeechObserver { [weak self] start, end, speech in
+            self?.queue.async { self?.classified(start: start, end: end, speech: speech) }
+        }
+        do {
+            try analyzer.add(request, withObserver: observer)
+            classifier = analyzer
+            classifierObserver = observer
+        } catch {
+            Log.info("CMS sound classifier unavailable: \(error)")
+        }
     }
 
     var sink: SampleSink {
@@ -103,7 +136,15 @@ final class TurnDetector: @unchecked Sendable {
             resamplerRate = sampleRate
         }
         guard let resampler else { return }
-        pending += resampler.process(samples)
+        let resampled = resampler.process(samples)
+        if let classifier, !resampled.isEmpty,
+           let buffer = AVAudioPCMBuffer(pcmFormat: classifierFormat, frameCapacity: AVAudioFrameCount(resampled.count)) {
+            buffer.frameLength = AVAudioFrameCount(resampled.count)
+            resampled.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: resampled.count) }
+            classifier.analyze(buffer, atAudioFramePosition: AVAudioFramePosition(classified))
+            classified += resampled.count
+        }
+        pending += resampled
         while pending.count >= Self.frameLength {
             let frame = Array(pending.prefix(Self.frameLength))
             pending.removeFirst(Self.frameLength)
@@ -124,13 +165,21 @@ final class TurnDetector: @unchecked Sendable {
         let rms = (energy / Float(frame.count)).squareRoot()
         // At least a soft voice across the room, and clearly above the background noise.
         let loud = rms > max(0.0002, noiseFloor * 4)
-        // The floor drops to real quiet quickly but rises only over ~10 s, so the short dips between
-        // words in continuous speech don't push it up until the speech itself counts as noise.
-        noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor + (rms - noiseFloor) * 0.003
+        // The floor drops to real quiet quickly. It rises only on what the classifier calls noise; without
+        // the classifier slowly (~10 s), so the short dips between words don't push it up into the speech.
+        if rms < noiseFloor {
+            noiseFloor = noiseFloor * 0.8 + rms * 0.2
+        } else if classifier == nil {
+            noiseFloor += (rms - noiseFloor) * 0.003
+        }
+        recentLoudness.append((position, rms))
+        if recentLoudness.count > 150 { recentLoudness.removeFirst(recentLoudness.count - 150) }
+        position += frame.count
+        if inTurn { lastTurnAt = position }
 
         let framesPerSecond = Double(WhisperKit.sampleRate) / Double(Self.frameLength)
         history += frame
-        let historyLength = Int(Self.contextLength * Double(WhisperKit.sampleRate)) + WhisperKit.sampleRate
+        let historyLength = Int(max(Self.contextLength, Self.safetyNetLength) * Double(WhisperKit.sampleRate)) + WhisperKit.sampleRate
         if history.count > historyLength { history.removeFirst(history.count - historyLength) }
         if !inTurn {
             preRoll += frame
@@ -163,6 +212,28 @@ final class TurnDetector: @unchecked Sendable {
         }
     }
 
+    /// A classifier window (1 s, every 0.5 s): noise teaches the noise level; speech that loudness doesn't
+    /// turn into a turn for `safetyNetLength` is sent to Whisper anyway, which judges it.
+    private func classified(start: Int, end: Int, speech: Double) {
+        if speech < 0.3 {
+            let noise = recentLoudness.filter { $0.position >= start && $0.position < end }.map(\.rms).sorted()
+            // The quieter part of the window: a soft voice the classifier missed must not raise it much.
+            if !noise.isEmpty { noiseFloor = noiseFloor * 0.8 + noise[noise.count / 4] * 0.2 }
+        }
+        guard !inTurn else {
+            speechSinceTurn = 0
+            return
+        }
+        if speech > 0.5 && start >= lastTurnAt { speechSinceTurn += 0.5 }
+        let quietFor = Double(position - lastTurnAt) / Double(WhisperKit.sampleRate)
+        guard quietFor >= Self.safetyNetLength, speechSinceTurn >= 3 else { return }
+        let audio = Array(history.suffix(Int(Self.safetyNetLength * Double(WhisperKit.sampleRate))))
+        Log.info("CMS heard speech the loudness missed, sending \(Int(Self.safetyNetLength)) s anyway")
+        onTurn(SpeechTurn(audio: audio, context: [], speechEndedAt: ProcessInfo.processInfo.systemUptime, speakerPaused: false))
+        lastTurnAt = position
+        speechSinceTurn = 0
+    }
+
     /// Ends the turn in progress right away (someone asked for help mid-sentence) and returns once every
     /// turn so far has been handed to `onTurn`. The cut turn counts as not paused.
     func flush() async {
@@ -186,11 +257,31 @@ final class TurnDetector: @unchecked Sendable {
             onTurn(SpeechTurn(audio: audio, context: context, speechEndedAt: speechEndedAt, speakerPaused: paused))
         }
         inTurn = false
+        lastTurnAt = position
+        speechSinceTurn = 0
         turn = []
         context = []
         preRoll = []
         loudFrames = 0
         speechFrames = 0
         quietFrames = 0
+    }
+}
+
+/// Passes on how sure the sound classifier is that a window holds speech.
+private final class SpeechObserver: NSObject, SNResultsObserving {
+    private let onResult: (_ start: Int, _ end: Int, _ speech: Double) -> Void
+
+    init(onResult: @escaping (Int, Int, Double) -> Void) {
+        self.onResult = onResult
+    }
+
+    func request(_ request: SNRequest, didProduce result: SNResult) {
+        guard let result = result as? SNClassificationResult else { return }
+        let speech = ["speech", "whispering", "babble"]
+            .compactMap { result.classification(forIdentifier: $0)?.confidence }.max() ?? 0
+        let range = result.timeRange
+        let rate = Double(WhisperKit.sampleRate)
+        onResult(Int(range.start.seconds * rate), Int((range.start.seconds + range.duration.seconds) * rate), speech)
     }
 }

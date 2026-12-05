@@ -11,6 +11,8 @@ import Foundation
 ///                                                         play a file through live assist at real speed as
 ///                                                         "Others" and print what it hears and suggests;
 ///                                                         --fast feeds it as fast as it can (timings are off)
+///   Recorder --turns-test <audio file>                    print the speech turns live assist would cut, without
+///                                                         transcribing (40 times real speed)
 @main
 enum Main {
     // Synchronous on purpose: running the app's run loop inside an async main would block
@@ -37,6 +39,8 @@ enum Main {
             let fast = arguments.contains("--fast")
             runCommand { try await liveTest(audio: URL(fileURLWithPath: arguments[1]), notes: notes, language: language,
                                             fast: fast) }
+        case "--turns-test" where arguments.count >= 2:
+            runCommand { try await turnsTest(audio: URL(fileURLWithPath: arguments[1])) }
         default:
             MainActor.assumeIsolated { RecorderApp.main() }
         }
@@ -142,6 +146,34 @@ enum Main {
         } while assistant.lines.count + assistant.suggestions.count != lastCount || assistant.isAnswering
         poll.cancel()
         assistant.stop()
+    }
+
+    private static func turnsTest(audio: URL) async throws {
+        let turns = Counter()
+        let speech = Counter()  // in tenths of a second
+        let detector = TurnDetector(label: "Test") { turn in
+            turns.add(1)
+            speech.add(Int(turn.duration * 10))
+            print(String(format: "%6.1fs of speech%@", turn.duration, turn.context.isEmpty && turn.duration >= 7.9 ? " (safety net)" : ""))
+        }
+        let file = try AVAudioFile(forReading: audio)
+        let format = file.processingFormat
+        let piece = AVAudioFrameCount(format.sampleRate / 10)
+        let sink = detector.sink
+        while file.framePosition < file.length {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: piece) else { break }
+            try file.read(into: buffer, frameCount: piece)
+            if let samples = buffer.floatChannelData?[0] {
+                sink(samples, buffer.stride, Int(buffer.frameLength), format.sampleRate)
+            }
+            // Fast, but slow enough for the sound classifier's results to keep up, as they do live.
+            try await Task.sleep(for: .milliseconds(2.5))
+        }
+        let silence = [Float](repeating: 0, count: Int(format.sampleRate) * 2)
+        silence.withUnsafeBufferPointer { sink($0.baseAddress!, 1, silence.count, format.sampleRate) }
+        try await Task.sleep(for: .seconds(1))
+        print(String(format: "%d turns, %.0f s of speech in %.0f s of audio", turns.value, Double(speech.value) / 10,
+                     Double(file.length) / format.sampleRate))
     }
 
     private static func capture(seconds: Double, folder: URL) async throws {
