@@ -80,7 +80,9 @@ final class TurnDetector: @unchecked Sendable {
     private var loudFrames = 0
     private var speechFrames = 0
     private var quietFrames = 0
-    private var noiseFloor: Float = 0.002
+    private var noiseFloor: Float = 0.0003
+    /// Last sample of the previous frame, for the high-pass filter.
+    private var lastSample: Float = 0
 
     init(label: String, onTurn: @escaping @Sendable (SpeechTurn) -> Void) {
         queue = DispatchQueue(label: "Recorder.Turns.\(label)", qos: .userInitiated)
@@ -110,9 +112,18 @@ final class TurnDetector: @unchecked Sendable {
     }
 
     private func process(_ frame: [Float]) {
-        let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(frame.count)).squareRoot()
-        // About -56 dBFS at least (a soft voice across the room), and clearly above the background noise.
-        let loud = rms > max(0.0015, noiseFloor * 4)
+        // Loudness of the frame without its low tones: a fan, heating or traffic hums low and can be as loud as
+        // a soft voice, but speech has much more in the higher frequencies (pre-emphasis, as speech
+        // recognisers use).
+        var energy: Float = 0
+        for sample in frame {
+            let high = sample - 0.97 * lastSample
+            energy += high * high
+            lastSample = sample
+        }
+        let rms = (energy / Float(frame.count)).squareRoot()
+        // At least a soft voice across the room, and clearly above the background noise.
+        let loud = rms > max(0.0002, noiseFloor * 4)
         // The floor drops to real quiet quickly but rises only over ~10 s, so the short dips between
         // words in continuous speech don't push it up until the speech itself counts as noise.
         noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor + (rms - noiseFloor) * 0.003

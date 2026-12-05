@@ -138,7 +138,7 @@ enum Main {
         var lastCount = -1
         repeat {
             lastCount = assistant.lines.count + assistant.suggestions.count
-            try await Task.sleep(for: .seconds(fast ? 8 : 12))
+            try await Task.sleep(for: .seconds(fast ? 20 : 12))
         } while assistant.lines.count + assistant.suggestions.count != lastCount || assistant.isAnswering
         poll.cancel()
         assistant.stop()
